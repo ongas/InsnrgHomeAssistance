@@ -4,13 +4,16 @@ from .call_api import InsnrgPool
 from homeassistant.components.number import (
     NumberEntity,
     NumberEntityDescription,
+    NumberMode,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_EMAIL,
     CONF_PASSWORD,
+    UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers import aiohttp_client
 from . import InsnrgPoolEntity
@@ -41,7 +44,85 @@ async def async_setup_entry(
         InsnrgPoolNumber(coordinator, hass, config_entry, description)
         for description in number_descriptions
     ]
+    if "POOL_CONTROL" in coordinator.data:
+        entities.append(
+            InsnrgPoolTemperatureNumber(
+                coordinator,
+                hass,
+                config_entry,
+                NumberEntityDescription(key="POOL_CONTROL", name="Pool Heater Target"),
+            )
+        )
     async_add_entities(entities, False)
+
+
+class InsnrgPoolTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
+    """Pool setpoint, reported by the selected system's app register."""
+
+    _attr_mode = NumberMode.BOX
+    _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
+    _attr_native_step = 0.5
+
+    def __init__(self, coordinator, hass, entry, description):
+        super().__init__(coordinator, entry, description)
+        self.insnrg_pool = InsnrgPool(
+            aiohttp_client.async_get_clientsession(hass),
+            entry.data[CONF_EMAIL],
+            entry.data[CONF_PASSWORD],
+        )
+        self.hass = hass
+
+    @property
+    def native_min_value(self):
+        return self.coordinator.data[self.entity_description.key]["thermostatStatus"]["valueMin"]
+
+    @property
+    def native_max_value(self):
+        return self.coordinator.data[self.entity_description.key]["thermostatStatus"]["valueMax"]
+
+    @property
+    def native_value(self):
+        data = (self.coordinator.data or {}).get(self.entity_description.key, {})
+        return data.get("appPoolSetTemperature")
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Send the upstream command and confirm the selected system's readback."""
+        if not self.coordinator.last_update_success or self.native_value is None:
+            raise HomeAssistantError("The selected system's pool target is unavailable.")
+        if value == self.native_value:
+            return
+        revision = self.coordinator._system_revision
+
+        def selected_system_value():
+            if self.coordinator._system_revision != revision:
+                raise HomeAssistantError(
+                    "The register system changed while confirming the pool target."
+                )
+            return self.native_value if self.coordinator.last_update_success else None
+
+        original_icon = getattr(self, "_attr_icon", None)
+        self._attr_icon = STARTER_ICON
+        self.async_write_ha_state()
+        device_id = self.coordinator.data[self.entity_description.key]["deviceId"]
+        animation_task = asyncio.create_task(self._async_animate_icon(self, original_icon))
+        try:
+            success = await self.insnrg_pool.set_thermostat_temp(value, device_id)
+            if success:
+                confirmed = await self._async_poll_for_state_change(
+                    self, original_icon, value, selected_system_value,
+                    entity_type="target temperature", animation_task=animation_task,
+                )
+                if not confirmed:
+                    raise HomeAssistantError("Pool target change was not confirmed by the selected system.")
+            else:
+                _LOGGER.error("Failed to set the temperature for %s.", self.entity_id)
+                raise HomeAssistantError("Pool target command failed.")
+        finally:
+            animation_task.cancel()
+            await asyncio.gather(animation_task, return_exceptions=True)
+            self._attr_icon = original_icon
+            self.async_write_ha_state()
+
 
 class InsnrgPoolNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
     """Number entity representing Insnrg Pool data."""
