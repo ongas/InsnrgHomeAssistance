@@ -1,10 +1,13 @@
+import importlib.util
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from homeassistant.components.climate import ClimateEntityDescription
+from homeassistant.components.climate import ClimateEntity, ClimateEntityDescription
 from homeassistant.components.number import NumberEntityDescription
-from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, UnitOfTemperature
+from homeassistant.util.unit_system import METRIC_SYSTEM
 
+import custom_components.insnrg.climate as climate_module
 from custom_components.insnrg.climate import InsnrgPoolClimate
 from custom_components.insnrg.number import InsnrgPoolNumber
 
@@ -35,10 +38,48 @@ def test_climate_target_temperature_prefers_gg_pool_set_temperature(hass):
     with patch("custom_components.insnrg.climate.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
         entity = InsnrgPoolClimate(coordinator, hass, _entry(), description)
 
-    assert entity.target_temperature == 30
-    assert entity.current_temperature == 26.5
+    assert entity.native_target_temperature == 30
+    assert entity.native_current_temperature == 26.5
+    assert entity.native_temperature_unit == UnitOfTemperature.CELSIUS
     assert entity.max_temp == 40
     assert entity.min_temp == 10
+
+
+def test_climate_exposes_legacy_properties_on_older_home_assistant(hass):
+    if hasattr(ClimateEntity, "native_target_temperature"):
+        pytest.skip("Legacy properties are supplied by newer Home Assistant")
+    coordinator = MagicMock()
+    coordinator.data = {
+        "POOL_CONTROL": {
+            "appPoolSetTemperature": 30.5,
+            "thermostatStatus": {"value": 10, "valueMin": 10, "valueMax": 40},
+            "temperatureSensorStatus": {"value": 22},
+        }
+    }
+    with patch("custom_components.insnrg.climate.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolClimate(coordinator, hass, _entry(), ClimateEntityDescription(key="POOL_CONTROL"))
+
+    assert entity.target_temperature == 30.5
+    assert entity.current_temperature == 22
+    assert entity.temperature_unit == UnitOfTemperature.CELSIUS
+    hass.config.units = METRIC_SYSTEM
+    assert entity.state_attributes["temperature"] == 30.5
+    assert entity.state_attributes["current_temperature"] == 22
+
+
+def test_new_home_assistant_uses_native_properties_without_legacy_overrides():
+    spec = importlib.util.spec_from_file_location(
+        "custom_components.insnrg._climate_native_test", climate_module.__file__
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    with patch.object(ClimateEntity, "native_target_temperature", None, create=True):
+        spec.loader.exec_module(module)
+
+    for name in ("temperature_unit", "current_temperature", "target_temperature"):
+        assert name not in module.InsnrgPoolClimate.__dict__
+    for name in ("native_temperature_unit", "native_current_temperature", "native_target_temperature"):
+        assert name in module.InsnrgPoolClimate.__dict__
 
 
 def test_pool_target_tracks_app_data_and_never_falls_back_to_stale_voice_data(hass):
@@ -56,11 +97,11 @@ def test_pool_target_tracks_app_data_and_never_falls_back_to_stale_voice_data(ha
     with patch("custom_components.insnrg.climate.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
         entity = InsnrgPoolClimate(coordinator, hass, _entry(), description)
 
-    assert entity.target_temperature == 10
+    assert entity.native_target_temperature == 10
     coordinator.data["POOL_CONTROL"]["appPoolSetTemperature"] = 30.5
-    assert entity.target_temperature == 30.5
+    assert entity.native_target_temperature == 30.5
     coordinator.data["POOL_CONTROL"]["appPoolSetTemperature"] = None
-    assert entity.target_temperature is None
+    assert entity.native_target_temperature is None
 
 
 @pytest.mark.asyncio
@@ -78,7 +119,7 @@ async def test_failed_pool_command_never_displays_unconfirmed_target(hass):
     entity.async_write_ha_state = MagicMock()
 
     async def fail_command(value, device_id):
-        assert entity.target_temperature == 10
+        assert entity.native_target_temperature == 10
         assert value == 30.5
         return False
 
@@ -86,7 +127,7 @@ async def test_failed_pool_command_never_displays_unconfirmed_target(hass):
     with patch("custom_components.insnrg.climate.asyncio.sleep", new=AsyncMock()), \
          patch.object(entity, "_async_animate_icon", new=AsyncMock()):
         await entity.async_set_temperature(temperature=30.5)
-    assert entity.target_temperature == 10
+    assert entity.native_target_temperature == 10
 
 
 def test_number_entity_reports_slider_bounds_and_steps(hass):

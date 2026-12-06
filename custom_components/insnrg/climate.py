@@ -82,17 +82,17 @@ class InsnrgPoolClimate(InsnrgPoolEntity, ClimateEntity, PollingMixin):
             return 0.5
 
     @property
-    def temperature_unit(self) -> float:
+    def native_temperature_unit(self) -> UnitOfTemperature:
         """Return the unit of measurement."""
         return UnitOfTemperature.CELSIUS
 
     @property
-    def current_temperature(self) -> float | None:
+    def native_current_temperature(self) -> float | None:
         """Return the current temperature."""
         return self.coordinator.data[self.entity_description.key]["temperatureSensorStatus"]["value"]
 
     @property
-    def target_temperature(self) -> float | None:
+    def native_target_temperature(self) -> float | None:
         """Return the most recently reported target, not an unconfirmed request."""
         data = self.coordinator.data[self.entity_description.key]
         if self.entity_description.key == "POOL_CONTROL" and "appPoolSetTemperature" in data:
@@ -100,7 +100,14 @@ class InsnrgPoolClimate(InsnrgPoolEntity, ClimateEntity, PollingMixin):
         status = data.get("thermostatStatus", {})
         target = status.get("ggPoolSetTemperature")
         return target if target is not None else status.get("value")
-    
+
+    # Older Home Assistant versions still consume the legacy properties. Do not
+    # override them on newer versions, where doing so raises deprecation warnings.
+    if not hasattr(ClimateEntity, "native_target_temperature"):
+        temperature_unit = native_temperature_unit
+        current_temperature = native_current_temperature
+        target_temperature = native_target_temperature
+
     async def async_set_temperature(self, **kwargs):
         """Set new target temperature."""
         temp_value = kwargs.get("temperature")
@@ -120,7 +127,7 @@ class InsnrgPoolClimate(InsnrgPoolEntity, ClimateEntity, PollingMixin):
             if success:
                 await self._async_poll_for_state_change(
                     self, original_icon, temp_value,
-                    lambda: self.target_temperature,
+                    lambda: self.native_target_temperature,
                     entity_type="target temperature", animation_task=animation_task,
                 )
             else:
