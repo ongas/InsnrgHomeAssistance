@@ -2,3 +2,5 @@
 DOMAIN = "insnrg"
 ATTRIBUTION = "Insnrg Pool Data"
 TEMP_SENSOR_KEY = "POOL_CONTROL"
+CONF_SYSTEM_ID = "system_id"
+SYSTEMS_KEY = "_account_systems"

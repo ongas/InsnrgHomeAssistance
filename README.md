@@ -47,8 +47,18 @@ The Vi VF contact also has a separate **VF Contact - Heat Pump Status**
 binary sensor. Unlike the mode select and its proxy switch, this attempts to
 read the controller status register used by the Insnrg app; it does not measure
 compressor operation or power. It is unknown if the register cannot be read
-or the account has more than one system. It is refreshed with the integration's
-regular polling, so it is not instantaneous.
+or no system can be identified unambiguously. It is refreshed with the
+integration's regular polling, so it is not instantaneous.
+
+The **App Register System** selector chooses the account system used for the
+pool target and Vi VF contact status register readings. The selection persists
+across restarts. A single system is selected automatically; for multiple systems
+choose the serial shown in the Insnrg app. Changing the app's selection does
+not change Home Assistant's selection. If a selected system disappears or
+register data cannot be verified, the readings remain unknown. The selector
+does not route the integration's voice API readings or equipment controls:
+those requests do not specify a system ID, and their server-side routing is
+not verified.
 
 ---
 

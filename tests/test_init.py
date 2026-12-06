@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ from custom_components.insnrg import (
     async_unload_entry,
 )
 from custom_components.insnrg.exceptions import InsnrgPoolError
+from custom_components.insnrg.const import CONF_SYSTEM_ID
 
 
 def _entry():
@@ -85,3 +87,54 @@ async def test_coordinator_update_data_error_raises_updatefailed(hass):
 
     with pytest.raises(UpdateFailed):
         await coordinator._async_update_data()
+
+
+@pytest.mark.asyncio
+async def test_selection_persists_and_clears_old_registers_before_refresh(hass):
+    entry = _entry()
+    entry.options = {"other": "keep", CONF_SYSTEM_ID: "old"}
+    with patch("custom_components.insnrg.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        coordinator = InsnrgPoolDataUpdateCoordinator(hass, entry)
+    original = {
+        "POOL_CONTROL": {"appPoolSetTemperature": 32.5, "name": "Pool"},
+        "VF_CONTACT_1": {"contactStatus": True},
+    }
+    coordinator.data = original
+    coordinator.async_set_updated_data = MagicMock()
+    coordinator.async_request_refresh = AsyncMock()
+
+    await coordinator.async_select_system("active")
+
+    hass.config_entries.async_update_entry.assert_called_once_with(
+        entry, options={"other": "keep", CONF_SYSTEM_ID: "active"}
+    )
+    cleared = coordinator.async_set_updated_data.call_args.args[0]
+    assert cleared["POOL_CONTROL"] == {"appPoolSetTemperature": None, "name": "Pool"}
+    assert cleared["VF_CONTACT_1"]["contactStatus"] is None
+    assert original["POOL_CONTROL"]["appPoolSetTemperature"] == 32.5
+    coordinator.async_request_refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_inflight_old_system_results_are_cleared(hass):
+    entry = _entry()
+    entry.options = {CONF_SYSTEM_ID: "old"}
+    with patch("custom_components.insnrg.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        coordinator = InsnrgPoolDataUpdateCoordinator(hass, entry)
+    started = asyncio.Event()
+    finish = asyncio.Event()
+
+    async def read_data():
+        started.set()
+        await finish.wait()
+        return {"POOL_CONTROL": {"appPoolSetTemperature": 32.5}, "VF_CONTACT_1": {"contactStatus": True}}
+
+    coordinator.insnrg_pool.get_insnrg_pool_data = read_data
+    task = asyncio.create_task(coordinator._async_update_data())
+    await started.wait()
+    coordinator._system_revision += 1
+    entry.options = {CONF_SYSTEM_ID: "active"}
+    finish.set()
+    result = await task
+    assert result["POOL_CONTROL"]["appPoolSetTemperature"] is None
+    assert result["VF_CONTACT_1"]["contactStatus"] is None

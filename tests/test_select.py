@@ -4,14 +4,52 @@ import pytest
 from homeassistant.components.select import SelectEntityDescription
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 
-from custom_components.insnrg.select import InsnrgPoolSelect
-from custom_components.insnrg.const import DOMAIN
+from custom_components.insnrg.select import InsnrgPoolSelect, InsnrgSystemSelect
+from custom_components.insnrg.const import CONF_SYSTEM_ID, DOMAIN, SYSTEMS_KEY
 
 
 def _entry():
     entry = MagicMock()
     entry.data = {CONF_EMAIL: "test@example.com", CONF_PASSWORD: "secret"}
     return entry
+
+
+@pytest.mark.asyncio
+async def test_system_selector_is_explicit_and_rejects_stale_choices():
+    entry = _entry()
+    entry.options = {}
+    coordinator = MagicMock()
+    coordinator.data = {
+        SYSTEMS_KEY: [{"serial": "old"}, {"serial": "active"}],
+        "_account_system_count": 2,
+    }
+    coordinator.async_select_system = AsyncMock()
+    entity = InsnrgSystemSelect(coordinator, entry)
+    assert entity.options == ["old", "active"]
+    assert entity.current_option is None
+    await entity.async_select_option("active")
+    coordinator.async_select_system.assert_awaited_once_with("active")
+    entry.options = {CONF_SYSTEM_ID: "active"}
+    assert entity.current_option == "active"
+    coordinator.data[SYSTEMS_KEY] = [{"serial": "old"}]
+    assert entity.current_option is None
+    with pytest.raises(ValueError):
+        await entity.async_select_option("active")
+    coordinator.async_select_system.assert_awaited_once()
+
+
+def test_system_selector_single_system_and_duplicates():
+    entry = _entry()
+    entry.options = {}
+    coordinator = MagicMock()
+    coordinator.data = {SYSTEMS_KEY: [{"serial": "one"}], "_account_system_count": 1}
+    entity = InsnrgSystemSelect(coordinator, entry)
+    assert entity.current_option == "one"
+    coordinator.data["_account_system_count"] = 2
+    assert entity.current_option is None
+    coordinator.data[SYSTEMS_KEY] = [{"serial": "one"}, {"serial": "one"}, {"serial": "two"}]
+    assert entity.options == ["two"]
+    assert entity.current_option is None
 
 
 @pytest.mark.parametrize(

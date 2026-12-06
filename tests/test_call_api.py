@@ -322,8 +322,9 @@ async def test_refresh_attaches_app_target_to_pool_data():
     [{"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [100]}],
     [
         {"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [61]},
-        {"deviceType": "expansion", "modbusReg": 65048, "modbusVal": [20]},
+        {"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [20]},
     ],
+    [{"deviceType": "expansion", "modbusReg": 65048, "modbusVal": [61]}],
 ])
 async def test_pool_target_rejects_unreliable_registers(registers):
     session = MagicMock()
@@ -345,3 +346,49 @@ async def test_pool_target_is_not_guessed_with_multiple_systems():
         "devices": [{"serial": "one"}, {"serial": "two"}]
     }) is None
     session.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_selected_system_uses_chlorinator_not_expansion_target():
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": [
+        {"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [61]},
+        {"deviceType": "expansion", "modbusReg": 65048, "modbusVal": [20]},
+    ]}))
+    api = InsnrgPool(session, "user", "password", system_id="two")
+
+    assert await api._get_pool_set_temperature({
+        "devices": [{"serial": "one"}, {"serial": "two"}],
+        "auth": {"idToken": "token123"},
+    }) == 30.5
+    assert session.post.await_args.kwargs["json"]["systemId"] == "two"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("devices", [
+    [{"serial": "one"}],
+    [{"serial": "two"}, {"serial": "two"}],
+])
+async def test_selected_system_must_exist_exactly_once(devices):
+    session = MagicMock()
+    session.post = AsyncMock()
+    api = InsnrgPool(session, "user", "password", system_id="two")
+
+    assert await api._get_pool_set_temperature({"devices": devices}) is None
+    assert await api._get_vf_contact_status({"devices": devices}) is None
+    session.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_selected_system_is_used_for_contact_register():
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": [
+        {"deviceType": "chlorinator", "modbusReg": 168, "modbusVal": [1]},
+    ]}))
+    api = InsnrgPool(session, "user", "password", system_id="two")
+
+    assert await api._get_vf_contact_status({
+        "devices": [{"serial": "one"}, {"serial": "two"}],
+        "auth": {"idToken": "token123"},
+    }) is True
+    assert session.post.await_args.kwargs["json"]["systemId"] == "two"

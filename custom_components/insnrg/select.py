@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers import aiohttp_client
 from . import InsnrgPoolEntity
-from .const import DOMAIN
+from .const import CONF_SYSTEM_ID, DOMAIN, SYSTEMS_KEY
 from .polling_mixin import PollingMixin, STARTER_ICON
 import logging
 
@@ -80,7 +80,44 @@ async def async_setup_entry(
         InsnrgPoolSelect(coordinator, hass, config_entry, description)
         for description in select_descriptions
     ]
+    entities.append(InsnrgSystemSelect(coordinator, config_entry))
     async_add_entities(entities, False)
+
+
+class InsnrgSystemSelect(InsnrgPoolEntity, SelectEntity):
+    """Choose the account system used for app register readings only."""
+
+    def __init__(self, coordinator, entry):
+        super().__init__(
+            coordinator, entry,
+            SelectEntityDescription(key="app_system", name="App Register System", icon="mdi:pool"),
+        )
+        self._entry = entry
+
+    @property
+    def options(self):
+        systems = (self.coordinator.data or {}).get(SYSTEMS_KEY, [])
+        if not isinstance(systems, list):
+            return []
+        serials = [
+            system["serial"] for system in systems
+            if isinstance(system, dict) and isinstance(system.get("serial"), str)
+            and system["serial"]
+        ]
+        return [serial for serial in serials if serials.count(serial) == 1]
+
+    @property
+    def current_option(self):
+        selected = self._entry.options.get(CONF_SYSTEM_ID)
+        if selected is not None:
+            return selected if selected in self.options else None
+        count = (self.coordinator.data or {}).get("_account_system_count")
+        return self.options[0] if count == 1 and len(self.options) == 1 else None
+
+    async def async_select_option(self, option: str) -> None:
+        if option not in self.options:
+            raise ValueError("System is not available")
+        await self.coordinator.async_select_system(option)
 
 
 class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):

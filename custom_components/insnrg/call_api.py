@@ -1,6 +1,7 @@
 import asyncio
 from aiohttp import ClientError, ClientSession
 from .exceptions import InsnrgPoolError
+from .const import SYSTEMS_KEY
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -12,11 +13,30 @@ SYSTEM_VALUES_URL = "https://q5nhxjkqu4.execute-api.us-east-2.amazonaws.com/prod
 class InsnrgPool:
     """Main Interface to the Insnrg Pool Device"""
 
-    def __init__(self, session: ClientSession, userName, password):
+    def __init__(self, session: ClientSession, userName, password, system_id=None):
         self._url_login = LOGIN_URL
         self._userName = userName
         self._password = password
         self._session = session
+        self._system_id = system_id
+
+    def select_system(self, system_id):
+        """Set the system to use for subsequent register reads."""
+        self._system_id = system_id
+
+    def _selected_system_id(self, login_data):
+        """Use an explicitly selected system, or the only system on the account."""
+        devices = login_data.get("devices")
+        if not isinstance(devices, list):
+            return None
+        serials = [
+            device.get("serial")
+            for device in devices
+            if isinstance(device, dict) and device.get("serial")
+        ]
+        if self._system_id:
+            return self._system_id if serials.count(self._system_id) == 1 else None
+        return serials[0] if len(devices) == 1 and len(serials) == 1 else None
 
     async def test_insnrg_pool_credentials(self):
         """Function tests the credentials against the Insnrg Pool Servers"""
@@ -129,6 +149,14 @@ class InsnrgPool:
                     result_dict["POOL_CONTROL"]["appPoolSetTemperature"] = (
                         await self._get_pool_set_temperature(data)
                     )
+                devices = data.get("devices", [])
+                result_dict[SYSTEMS_KEY] = [
+                    {"serial": device["serial"], "name": device.get("name") or ""}
+                    for device in devices
+                    if isinstance(device, dict) and isinstance(device.get("serial"), str)
+                    and device["serial"]
+                ] if isinstance(devices, list) else []
+                result_dict["_account_system_count"] = len(devices) if isinstance(devices, list) else None
                 results = result_dict
                 _LOGGER.debug(f"Parsed result_dict: {results}")
             else:
@@ -139,13 +167,8 @@ class InsnrgPool:
 
     async def _get_pool_set_temperature(self, login_data):
         """Read the pool target from the register used by the Insnrg app."""
-        devices = login_data.get("devices", [])
-        if (
-            not isinstance(devices, list)
-            or len(devices) != 1
-            or not isinstance(devices[0], dict)
-            or not devices[0].get("serial")
-        ):
+        system_id = self._selected_system_id(login_data)
+        if system_id is None:
             return None
         try:
             async with asyncio.timeout(10):
@@ -153,7 +176,7 @@ class InsnrgPool:
                     SYSTEM_VALUES_URL,
                     headers={"Authorization": f"Bearer {login_data['auth']['idToken']}"},
                     json={
-                        "systemId": devices[0]["serial"],
+                        "systemId": system_id,
                         "index": "getBySystemIdByModbusReg",
                         "fromReg": 65048,
                         "toReg": 65048,
@@ -167,7 +190,7 @@ class InsnrgPool:
             matches = [
                 item for item in payload["data"]
                 if isinstance(item, dict)
-                and item.get("deviceType") in ("chlorinator", "expansion")
+                and item.get("deviceType") == "chlorinator"
                 and item.get("modbusReg") == 65048
             ]
             if len(matches) != 1:
@@ -186,15 +209,8 @@ class InsnrgPool:
 
     async def _get_vf_contact_status(self, login_data):
         """Read the Vi contact status register, or None when it cannot be verified."""
-        devices = login_data.get("devices", [])
-        # The voice API does not select a system for getall; avoid attributing
-        # a status to the wrong system when an account has multiple systems.
-        if (
-            not isinstance(devices, list)
-            or len(devices) != 1
-            or not isinstance(devices[0], dict)
-            or not devices[0].get("serial")
-        ):
+        system_id = self._selected_system_id(login_data)
+        if system_id is None:
             return None
         try:
             async with asyncio.timeout(10):
@@ -202,7 +218,7 @@ class InsnrgPool:
                     SYSTEM_VALUES_URL,
                     headers={"Authorization": f"Bearer {login_data['auth']['idToken']}"},
                     json={
-                        "systemId": devices[0]["serial"],
+                        "systemId": system_id,
                         "index": "getBySystemIdByModbusReg",
                         "fromReg": 168,
                         "toReg": 168,
