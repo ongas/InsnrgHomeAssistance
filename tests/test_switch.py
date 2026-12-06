@@ -178,6 +178,62 @@ def test_switch_uses_toggle_status_fallback(hass: HomeAssistant):
     assert switch.is_on
 
 
+def test_proxy_switch_refresh_uses_coordinator_not_stale_select(hass: HomeAssistant):
+    coordinator = MagicMock()
+    coordinator.data = {"VF_CONTACT_1": {"switchStatus": "ON", "toggleStatus": "OFF"}}
+    description = SwitchEntityDescription(key="VF_CONTACT_1", name="Heater")
+    switch = InsnrgPoolSelectProxySwitch(
+        coordinator, "test@example.com", description, "VF_CONTACT_1", hass
+    )
+    switch._get_select_option_from_state_machine = MagicMock(return_value="ON")
+
+    assert switch.is_on is True
+    coordinator.data["VF_CONTACT_1"]["switchStatus"] = "OFF"
+    switch._update_is_on_from_coordinator()
+    assert switch.is_on is False
+    coordinator.data["VF_CONTACT_1"] = {"switchStatus": "", "toggleStatus": ""}
+    switch._update_is_on_from_coordinator()
+    assert switch.is_on is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("switch_class", [InsnrgPoolSwitch, InsnrgPoolSelectProxySwitch])
+async def test_switch_device_disappearance_and_recovery(hass, switch_class):
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.data = {"VF_CONTACT_1": {"switchStatus": "ON", "toggleStatus": "OFF"}}
+    coordinator.insnrg_pool.turn_the_switch = AsyncMock()
+    hass.services.async_call = AsyncMock()
+    switch = switch_class(
+        coordinator, "test@example.com", SwitchEntityDescription(key="VF_CONTACT_1"),
+        "VF_CONTACT_1", hass,
+    )
+    switch.async_write_ha_state = MagicMock()
+    assert switch.is_on is True
+    coordinator.data.clear()
+    switch._handle_coordinator_update()
+    assert switch.available is False
+    assert switch.is_on is None
+    await switch.async_turn_on()
+    await switch.async_turn_off()
+    coordinator.insnrg_pool.turn_the_switch.assert_not_awaited()
+    hass.services.async_call.assert_not_awaited()
+    coordinator.data["VF_CONTACT_1"] = {"switchStatus": "OFF"}
+    switch._handle_coordinator_update()
+    assert switch.available is True
+    assert switch.is_on is False
+
+
+def test_switch_does_not_report_off_for_missing_state(hass):
+    coordinator = MagicMock()
+    coordinator.data = {"OUTLET": {"switchStatus": "", "toggleStatus": ""}}
+    switch = InsnrgPoolSwitch(
+        coordinator, "test@example.com", SwitchEntityDescription(key="OUTLET"),
+        "OUTLET", hass,
+    )
+    assert switch.is_on is None
+
+
 def test_switch_updates_from_coordinator_refresh(hass: HomeAssistant):
     """Test switch state is refreshed when coordinator data changes."""
     coordinator = MagicMock()

@@ -21,6 +21,7 @@ def _entry():
         ("VF_CONTACT_1", "OFF", "ON", "OFF"),
         ("VF_CONTACT_1", "", "ON", "TIMER"),
         ("VF_CONTACT_1", "", "OFF", "OFF"),
+        ("VF_CONTACT_1", "", "", None),
         ("MODE", "ON", "ON", "TIMER"),
     ],
 )
@@ -103,3 +104,37 @@ def test_other_select_is_unavailable_when_device_disappears(hass):
     assert entity.available is True
     coordinator.data.clear()
     assert entity.available is False
+
+
+def test_vf_contact_select_tracks_external_mode_changes(hass):
+    coordinator = MagicMock()
+    coordinator.data = {
+        "VF_CONTACT_1": {
+            "deviceId": "VF_CONTACT_1", "switchStatus": "ON", "toggleStatus": "OFF"
+        }
+    }
+    with patch("custom_components.insnrg.select.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolSelect(
+            coordinator, hass, _entry(), SelectEntityDescription(key="VF_CONTACT_1")
+        )
+    assert entity.current_option == "ON"
+    coordinator.data["VF_CONTACT_1"]["switchStatus"] = "OFF"
+    assert entity.current_option == "OFF"
+    coordinator.data["VF_CONTACT_1"].update(switchStatus="", toggleStatus="ON")
+    assert entity.current_option == "TIMER"
+
+
+@pytest.mark.asyncio
+async def test_select_failure_stops_animation_and_preserves_reported_state(hass):
+    coordinator = MagicMock()
+    coordinator.data = {"SPA": {"deviceId": "SPA", "switchStatus": "OFF"}}
+    with patch("custom_components.insnrg.select.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolSelect(coordinator, hass, _entry(), SelectEntityDescription(key="SPA"))
+    entity.async_write_ha_state = MagicMock()
+    entity.insnrg_pool.turn_the_switch = AsyncMock(return_value=False)
+    entity._attr_icon = "mdi:original"
+    with patch("custom_components.insnrg.select.asyncio.sleep", new=AsyncMock()), \
+         patch.object(entity, "_async_animate_icon", new=AsyncMock()):
+        await entity.async_select_option("ON")
+    assert entity.current_option == "OFF"
+    assert entity._attr_icon == "mdi:original"

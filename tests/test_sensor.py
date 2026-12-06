@@ -33,6 +33,17 @@ def test_temp_sensor_native_value_and_unit():
     assert sensor.native_unit_of_measurement == "°C"
 
 
+@pytest.mark.parametrize("data", [
+    {}, {"POOL_CONTROL": {}}, {"POOL_CONTROL": {"temperatureSensorStatus": None}},
+])
+def test_pool_temperature_missing_data_returns_unknown(data):
+    coordinator = MagicMock(data=data)
+    sensor = InsnrgPoolTempSensor(
+        coordinator, "test@example.com", SensorEntityDescription(key=TEMP_SENSOR_KEY)
+    )
+    assert sensor.native_value is None
+
+
 @pytest.mark.parametrize("key", ["PH", "ORP"])
 @pytest.mark.parametrize(("value", "expected"), [
     ("7.3", 7.3), (650, 650.0), (None, None), ("", None),

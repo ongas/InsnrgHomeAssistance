@@ -263,3 +263,85 @@ async def test_vf_contact_network_failure_is_nonfatal():
     assert await api._get_vf_contact_status({
         "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
     }) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_value", [[61], ["61"], 61, "61"])
+async def test_pool_target_reads_the_app_register(raw_value):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": [
+        {"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": raw_value},
+    ]}))
+    api = InsnrgPool(session, "user", "password")
+
+    assert await api._get_pool_set_temperature({
+        "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
+    }) == 30.5
+    session.post.assert_awaited_once_with(
+        SYSTEM_VALUES_URL,
+        headers={"Authorization": "Bearer token123"},
+        json={"systemId": "system-1", "index": "getBySystemIdByModbusReg",
+              "fromReg": 65048, "toReg": 65048},
+    )
+
+
+@pytest.mark.asyncio
+async def test_refresh_attaches_app_target_to_pool_data():
+    login = {
+        "auth": {"idToken": "token123"},
+        "user": {"userId": "user-1"},
+        "devices": [{"serial": "system-1"}],
+    }
+    getall = [{
+        "deviceId": "POOL_CONTROL",
+        "name": "Water Thermostat",
+        "type": ["THERMOSTAT"],
+        "properties": [
+            {"namespace": "Alexa.ThermostatController", "value": {"value": 10}},
+        ],
+    }]
+    registers = {"data": [
+        {"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [61]},
+    ]}
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=[
+        _response(200, login), _response(200, getall), _response(200, registers),
+    ])
+
+    data = await InsnrgPool(session, "user", "password").get_insnrg_pool_data()
+
+    assert data["POOL_CONTROL"]["thermostatStatus"]["value"] == 10
+    assert data["POOL_CONTROL"]["appPoolSetTemperature"] == 30.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registers", [
+    [],
+    [{"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": []}],
+    [{"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [True]}],
+    [{"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [100]}],
+    [
+        {"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [61]},
+        {"deviceType": "expansion", "modbusReg": 65048, "modbusVal": [20]},
+    ],
+])
+async def test_pool_target_rejects_unreliable_registers(registers):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": registers}))
+    api = InsnrgPool(session, "user", "password")
+
+    assert await api._get_pool_set_temperature({
+        "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
+    }) is None
+
+
+@pytest.mark.asyncio
+async def test_pool_target_is_not_guessed_with_multiple_systems():
+    session = MagicMock()
+    session.post = AsyncMock()
+    api = InsnrgPool(session, "user", "password")
+
+    assert await api._get_pool_set_temperature({
+        "devices": [{"serial": "one"}, {"serial": "two"}]
+    }) is None
+    session.post.assert_not_awaited()

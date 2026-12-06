@@ -55,13 +55,16 @@ SELECT_BACKED_DEVICE_IDS = {
 }
 
 
-def _is_on_value(value) -> bool:
+def _is_on_value(value) -> bool | None:
     """Normalize API power/toggle values to an on/off bool."""
     if isinstance(value, bool):
         return value
-    if value is None:
+    normalized = str(value).strip().upper()
+    if normalized in {"ON", "TRUE", "1"}:
+        return True
+    if normalized in {"OFF", "FALSE", "0"}:
         return False
-    return str(value).strip().upper() in {"ON", "TRUE", "1"}
+    return None
 
 
 def _device_has_switch_state(device_data: dict) -> bool:
@@ -77,7 +80,7 @@ def _device_is_select_backed(device_id: str, device_data: dict) -> bool:
     )
 
 
-def _device_current_option(device_data: dict) -> str:
+def _device_current_option(device_data: dict) -> str | None:
     """Derive the select-like option from switch/toggle values."""
     switch_status = str(device_data.get("switchStatus", "")).strip().upper()
     toggle_status = str(device_data.get("toggleStatus", "")).strip().upper()
@@ -88,7 +91,9 @@ def _device_current_option(device_data: dict) -> str:
         return "OFF"
     if toggle_status == "ON":
         return "TIMER"
-    return "OFF"
+    if toggle_status == "OFF":
+        return "OFF"
+    return None
 
 
 def _is_proxyable_select_device(device_id: str, device_data: dict) -> bool:
@@ -176,9 +181,15 @@ class InsnrgPoolSwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
 
     def _update_is_on_from_coordinator(self) -> None:
         """Sync _attr_is_on from latest coordinator data."""
-        self._attr_is_on = _is_on_value(
-            _device_state_value(self.coordinator.data[self._device_id])
+        device = self.coordinator.data.get(self._device_id)
+        self._attr_is_on = (
+            _is_on_value(_device_state_value(device)) if isinstance(device, dict) else None
         )
+
+    @property
+    def available(self) -> bool:
+        """A switch is unavailable when its device is no longer reported."""
+        return bool(super().available and isinstance(self.coordinator.data.get(self._device_id), dict))
 
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
@@ -193,6 +204,9 @@ class InsnrgPoolSwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
 
     async def async_turn_on(self, **kwargs) -> None:
         """Turn the switch on."""
+        if not isinstance(self.coordinator.data.get(self._device_id), dict):
+            _LOGGER.warning("Cannot turn on %s: device is not reported", self.entity_id)
+            return
         # Optimistic update
         self._attr_is_on = True
         self.async_write_ha_state()
@@ -207,32 +221,35 @@ class InsnrgPoolSwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
         await asyncio.sleep(1.0) # Delay for 1 second before starting clock animation
 
         animation_task = asyncio.create_task(self._async_animate_icon(self, original_icon))
-        success = await api_call_task # Wait for the API call to complete
-
-        if success:
-            # Pass a lambda that checks the actual coordinator data
-            poll_success = await self._async_poll_for_state_change(
-                self,
-                original_icon,
-                "ON",
-                lambda: _device_state_value(self.coordinator.data[self._device_id]),
-                entity_type="switchStatus",
-                animation_task=animation_task,
-            )
-            if not poll_success:
-                # Revert if polling failed, get actual state from coordinator
-                self._attr_is_on = _is_on_value(_device_state_value(self.coordinator.data[self._device_id]))
+        try:
+            success = await api_call_task
+            if success:
+                poll_success = await self._async_poll_for_state_change(
+                    self,
+                    original_icon,
+                    "ON",
+                    lambda: _device_state_value(self.coordinator.data.get(self._device_id) or {}),
+                    entity_type="switchStatus",
+                    animation_task=animation_task,
+                )
+                if not poll_success:
+                    self._update_is_on_from_coordinator()
+                    self.async_write_ha_state()
+            else:
+                _LOGGER.error("Failed to turn ON %s.", self.entity_id)
+                self._update_is_on_from_coordinator()
                 self.async_write_ha_state()
-        else:
-            _LOGGER.error(
-                "Failed to turn ON %s.", self.entity_id
-            )
-            # Revert if command failed, get actual state from coordinator
-            self._attr_is_on = _is_on_value(_device_state_value(self.coordinator.data[self._device_id]))
+        finally:
+            animation_task.cancel()
+            await asyncio.gather(animation_task, return_exceptions=True)
+            self._attr_icon = original_icon
             self.async_write_ha_state()
 
     async def async_turn_off(self, **kwargs) -> None:
         """Turn the switch off."""
+        if not isinstance(self.coordinator.data.get(self._device_id), dict):
+            _LOGGER.warning("Cannot turn off %s: device is not reported", self.entity_id)
+            return
         # Optimistic update
         self._attr_is_on = False
         self.async_write_ha_state()
@@ -247,28 +264,28 @@ class InsnrgPoolSwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
         await asyncio.sleep(1.0) # Delay for 1 second before starting clock animation
 
         animation_task = asyncio.create_task(self._async_animate_icon(self, original_icon))
-        success = await api_call_task # Wait for the API call to complete
-
-        if success:
-            # Pass a lambda that checks the actual coordinator data
-            poll_success = await self._async_poll_for_state_change(
-                self,
-                original_icon,
-                "OFF",
-                lambda: _device_state_value(self.coordinator.data[self._device_id]),
-                entity_type="switchStatus",
-                animation_task=animation_task,
-            )
-            if not poll_success:
-                # Revert if polling failed, get actual state from coordinator
-                self._attr_is_on = _is_on_value(_device_state_value(self.coordinator.data[self._device_id]))
+        try:
+            success = await api_call_task
+            if success:
+                poll_success = await self._async_poll_for_state_change(
+                    self,
+                    original_icon,
+                    "OFF",
+                    lambda: _device_state_value(self.coordinator.data.get(self._device_id) or {}),
+                    entity_type="switchStatus",
+                    animation_task=animation_task,
+                )
+                if not poll_success:
+                    self._update_is_on_from_coordinator()
+                    self.async_write_ha_state()
+            else:
+                _LOGGER.error("Failed to turn OFF %s.", self.entity_id)
+                self._update_is_on_from_coordinator()
                 self.async_write_ha_state()
-        else:
-            _LOGGER.error(
-                "Failed to turn OFF %s.", self.entity_id
-            )
-            # Revert if command failed, get actual state from coordinator
-            self._attr_is_on = _is_on_value(_device_state_value(self.coordinator.data[self._device_id]))
+        finally:
+            animation_task.cancel()
+            await asyncio.gather(animation_task, return_exceptions=True)
+            self._attr_icon = original_icon
             self.async_write_ha_state()
 
 
@@ -317,10 +334,14 @@ class InsnrgPoolSelectProxySwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
 
     def _update_is_on_from_coordinator(self) -> None:
         """Sync _attr_is_on from latest coordinator data."""
-        current_option = self._get_select_option_from_state_machine()
-        if current_option is None:
-            current_option = _device_current_option(self.coordinator.data[self._device_id])
-        self._attr_is_on = current_option == "ON"
+        device = self.coordinator.data.get(self._device_id)
+        current_option = _device_current_option(device) if isinstance(device, dict) else None
+        self._attr_is_on = None if current_option is None else current_option == "ON"
+
+    @property
+    def available(self) -> bool:
+        """A proxy is unavailable when its device is no longer reported."""
+        return bool(super().available and isinstance(self.coordinator.data.get(self._device_id), dict))
 
     def _handle_coordinator_update(self) -> None:
         """Handle updated data from the coordinator."""
@@ -334,6 +355,9 @@ class InsnrgPoolSelectProxySwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
 
     async def _async_set_target(self, target_mode: str) -> None:
         """Set the proxy switch target mode and wait for coordinator confirmation."""
+        if not isinstance(self.coordinator.data.get(self._device_id), dict):
+            _LOGGER.warning("Cannot set %s: device is not reported", self.entity_id)
+            return
         select_entity_id = self._get_linked_select_entity_id()
         if not select_entity_id:
             _LOGGER.error("No linked select entity found for proxy switch %s.", self.entity_id)
@@ -359,32 +383,38 @@ class InsnrgPoolSelectProxySwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
 
         animation_task = asyncio.create_task(self._async_animate_icon(self, original_icon))
         try:
-            await api_call_task
-            success = True
-        except Exception as err:  # pragma: no cover - defensive for service failures
-            _LOGGER.error(
-                "Failed to call select.select_option for %s -> %s: %s",
-                select_entity_id,
-                target_mode,
-                err,
-            )
-            success = False
+            try:
+                await api_call_task
+                success = True
+            except Exception as err:
+                _LOGGER.error(
+                    "Failed to call select.select_option for %s -> %s: %s",
+                    select_entity_id,
+                    target_mode,
+                    err,
+                )
+                success = False
 
-        if success:
-            poll_success = await self._async_poll_for_state_change(
-                self,
-                original_icon,
-                target_mode,
-                lambda: self._get_select_option_from_state_machine(),
-                entity_type="option",
-                animation_task=animation_task,
-            )
-            if not poll_success:
+            if success:
+                poll_success = await self._async_poll_for_state_change(
+                    self,
+                    original_icon,
+                    target_mode,
+                    lambda: self._get_select_option_from_state_machine(),
+                    entity_type="option",
+                    animation_task=animation_task,
+                )
+                if not poll_success:
+                    self._update_is_on_from_coordinator()
+                    self.async_write_ha_state()
+            else:
+                _LOGGER.error("Failed to set proxy switch %s to %s.", self.entity_id, target_mode)
                 self._update_is_on_from_coordinator()
                 self.async_write_ha_state()
-        else:
-            _LOGGER.error("Failed to set proxy switch %s to %s.", self.entity_id, target_mode)
-            self._update_is_on_from_coordinator()
+        finally:
+            animation_task.cancel()
+            await asyncio.gather(animation_task, return_exceptions=True)
+            self._attr_icon = original_icon
             self.async_write_ha_state()
 
     async def async_turn_on(self, **kwargs) -> None:

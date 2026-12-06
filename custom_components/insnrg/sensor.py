@@ -121,8 +121,11 @@ class InsnrgPoolTempSensor(InsnrgPoolEntity, SensorEntity):
     @property
     def native_value(self):
         """State of the sensor."""
-        return self.coordinator.data[self.entity_description.key][\
-            "temperatureSensorStatus"].get("value")
+        device = self.coordinator.data.get(self.entity_description.key)
+        if not isinstance(device, dict):
+            return None
+        status = device.get("temperatureSensorStatus")
+        return status.get("value") if isinstance(status, dict) else None
 
     @property
     def native_unit_of_measurement(self) -> str | None:

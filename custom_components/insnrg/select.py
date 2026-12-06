@@ -64,7 +64,6 @@ async def async_setup_entry(
         _LOGGER.warning("Insnrg select setup: coordinator.data is missing or empty! Integration will not process any devices.")
         _LOGGER.debug(f"Coordinator object: {coordinator} (type: {type(coordinator)})")
         _LOGGER.debug(f"Coordinator dir: {dir(coordinator)}")
-        _LOGGER.debug(f"Config entry data: {getattr(config_entry, 'data', None)}")
     else:
         device_keys = list(coordinator.data.keys())
         _LOGGER.info(f"Insnrg select setup: coordinator.data keys: {device_keys}")
@@ -96,8 +95,6 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
             entry.data[CONF_PASSWORD],
         )
         self.hass = hass  # Required for polling mixin
-        # Initialize _attr_current_option based on current coordinator data
-        self._attr_current_option = self._get_current_option_from_coordinator()
 
     def _get_current_option_from_coordinator(self):
         """Helper to get the current option from coordinator data."""
@@ -126,8 +123,9 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
             return "OFF"
         elif toggle_status == "ON":
             return "TIMER"
-        else:
+        elif toggle_status == "OFF":
             return "OFF"
+        return None
 
     @property
     def available(self):
@@ -143,12 +141,7 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
     @property
     def current_option(self):
         """Return the current selected option."""
-        # These are reported modes; reflect discovery rather than retaining
-        # an optimistic (potentially stale) value.
-        if self.entity_description.key in ("PUMP_SPEED", "CHLORINATOR"):
-            return self._get_current_option_from_coordinator()
-        # Always return _attr_current_option for optimistic updates
-        return self._attr_current_option
+        return self._get_current_option_from_coordinator()
 
     @property
     def options(self):
@@ -196,7 +189,6 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
-        # Optimistic update
         device = self.coordinator.data.get(self.entity_description.key)
         if not isinstance(device, dict) or not device.get("deviceId"):
             _LOGGER.warning("Cannot select option: device %s is unavailable", self.entity_description.key)
@@ -208,8 +200,6 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
         if deviceId in ("PUMP_SPEED", "CHLORINATOR") and option not in self.options:
             _LOGGER.warning("Ignoring unreported %s preset %r", deviceId, option)
             return
-        self._attr_current_option = option
-        self.async_write_ha_state()
         original_icon = getattr(self, "_attr_icon", None)  # Capture original icon
         self._attr_icon = STARTER_ICON  # Set starter icon
         self.async_write_ha_state()
@@ -236,24 +226,21 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
         animation_task = asyncio.create_task(
             self._async_animate_icon(self, original_icon)
         )
-        success = await api_call_task  # Wait for the API call to complete
-
-        if success:
-            # Pass a lambda that checks the actual coordinator data
-            poll_success = await self._async_poll_for_state_change(
-                self,
-                original_icon,
-                option,
-                lambda: self._get_current_option_from_coordinator(),
-                entity_type="option",
-                animation_task=animation_task,
-            )
-            if not poll_success:
-                # Revert if polling failed, get actual state from coordinator
-                self._attr_current_option = self._get_current_option_from_coordinator()
-                self.async_write_ha_state()
-        else:
-            _LOGGER.error(f"Failed to select the option for {self.entity_id}.")
-            # Revert if command failed, get actual state from coordinator
-            self._attr_current_option = self._get_current_option_from_coordinator()
+        try:
+            success = await api_call_task
+            if success:
+                await self._async_poll_for_state_change(
+                    self,
+                    original_icon,
+                    option,
+                    lambda: self._get_current_option_from_coordinator(),
+                    entity_type="option",
+                    animation_task=animation_task,
+                )
+            else:
+                _LOGGER.error(f"Failed to select the option for {self.entity_id}.")
+        finally:
+            animation_task.cancel()
+            await asyncio.gather(animation_task, return_exceptions=True)
+            self._attr_icon = original_icon
             self.async_write_ha_state()

@@ -125,6 +125,10 @@ class InsnrgPool:
                 # from the voice API's mode. Do not infer it from the mode.
                 if "VF_CONTACT_1" in result_dict:
                     result_dict["VF_CONTACT_1"]["contactStatus"] = await self._get_vf_contact_status(data)
+                if "POOL_CONTROL" in result_dict:
+                    result_dict["POOL_CONTROL"]["appPoolSetTemperature"] = (
+                        await self._get_pool_set_temperature(data)
+                    )
                 results = result_dict
                 _LOGGER.debug(f"Parsed result_dict: {results}")
             else:
@@ -132,6 +136,53 @@ class InsnrgPool:
         else:
             raise InsnrgPoolError(resp.status, "Login failed.")
         return results
+
+    async def _get_pool_set_temperature(self, login_data):
+        """Read the pool target from the register used by the Insnrg app."""
+        devices = login_data.get("devices", [])
+        if (
+            not isinstance(devices, list)
+            or len(devices) != 1
+            or not isinstance(devices[0], dict)
+            or not devices[0].get("serial")
+        ):
+            return None
+        try:
+            async with asyncio.timeout(10):
+                response = await self._session.post(
+                    SYSTEM_VALUES_URL,
+                    headers={"Authorization": f"Bearer {login_data['auth']['idToken']}"},
+                    json={
+                        "systemId": devices[0]["serial"],
+                        "index": "getBySystemIdByModbusReg",
+                        "fromReg": 65048,
+                        "toReg": 65048,
+                    },
+                )
+                if response.status != 200:
+                    return None
+                payload = await response.json(content_type=None)
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                return None
+            matches = [
+                item for item in payload["data"]
+                if isinstance(item, dict)
+                and item.get("deviceType") in ("chlorinator", "expansion")
+                and item.get("modbusReg") == 65048
+            ]
+            if len(matches) != 1:
+                return None
+            value = matches[0].get("modbusVal")
+            if isinstance(value, list) and len(value) == 1:
+                value = value[0]
+            if isinstance(value, str) and value.isascii() and value.isdecimal():
+                value = int(value)
+            if type(value) is not int or not 20 <= value <= 80:
+                return None
+            return value / 2
+        except (ClientError, KeyError, TypeError, ValueError, OSError, TimeoutError):
+            _LOGGER.debug("Unable to read the pool target register", exc_info=True)
+            return None
 
     async def _get_vf_contact_status(self, login_data):
         """Read the Vi contact status register, or None when it cannot be verified."""

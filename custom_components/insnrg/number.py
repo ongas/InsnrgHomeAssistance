@@ -54,8 +54,6 @@ class InsnrgPoolNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
             entry.data[CONF_PASSWORD],
         )
         self.hass = hass # Required for polling mixin
-        # Initialize _attr_native_value based on current coordinator data
-        self._attr_native_value = self.coordinator.data[self.entity_description.key]["thermostatStatus"]["setPoint"]
     
     @property
     def mode(self) -> str | None:
@@ -81,16 +79,13 @@ class InsnrgPoolNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
             return 0.1
 
     @property
-    def native_value(self) -> float:
-        """Return the current temperature."""
-        # Always return _attr_native_value for optimistic updates
-        return self._attr_native_value
+    def native_value(self) -> float | None:
+        """Return the latest reported chemistry setpoint."""
+        device = self.coordinator.data.get(self.entity_description.key, {})
+        return device.get("thermostatStatus", {}).get("setPoint")
     
     async def async_set_native_value(self, value: float) -> None:
         """Update the current value."""
-        # Optimistic update
-        self._attr_native_value = value
-        self.async_write_ha_state()
         original_icon = getattr(self, '_attr_icon', None) # Capture original icon
         self._attr_icon = STARTER_ICON # Set starter icon
         self.async_write_ha_state()
@@ -101,18 +96,17 @@ class InsnrgPoolNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
         await asyncio.sleep(1.0) # Delay for 1 second before starting clock animation
 
         animation_task = asyncio.create_task(self._async_animate_icon(self, original_icon))
-        success = await api_call_task # Wait for the API call to complete
-
-        if success:
-            # Pass a lambda that checks the actual coordinator data
-            poll_success = await self._async_poll_for_state_change(self, original_icon, value, 
-                lambda: self.coordinator.data[self.entity_description.key]["thermostatStatus"]["setPoint"], entity_type="value", animation_task=animation_task)
-            if not poll_success:
-                # Revert if polling failed, get actual state from coordinator
-                self._attr_native_value = self.coordinator.data[self.entity_description.key]["thermostatStatus"]["setPoint"]
-                self.async_write_ha_state()
-        else:
-            _LOGGER.error(f"Failed to set the value for {self.entity_id}.")
-            # Revert if command failed, get actual state from coordinator
-            self._attr_native_value = self.coordinator.data[self.entity_description.key]["thermostatStatus"]["setPoint"]
+        try:
+            success = await api_call_task
+            if success:
+                await self._async_poll_for_state_change(
+                    self, original_icon, value, lambda: self.native_value,
+                    entity_type="value", animation_task=animation_task,
+                )
+            else:
+                _LOGGER.error(f"Failed to set the value for {self.entity_id}.")
+        finally:
+            animation_task.cancel()
+            await asyncio.gather(animation_task, return_exceptions=True)
+            self._attr_icon = original_icon
             self.async_write_ha_state()
