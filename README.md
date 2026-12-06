@@ -36,6 +36,13 @@ The Insnrg custom integration sets up 38 sensors:
 - **VF Contact data for each of the 1 Vi-VF Contact and 3 Hub-VF Contacts**:
   - Heat Pump, Gas
 
+Current pH and ORP readings are numeric measurements. Missing or invalid
+readings are shown as unknown; ORP is reported in millivolts.
+
+When the API reports a chlorinator control during integration setup, a
+chlorinator selector exposes the options reported by the controller. If the
+control later disappears from API responses, the selector is unavailable.
+
 The Vi VF contact also has a separate **VF Contact - Heat Pump Status**
 binary sensor. Unlike the mode select and its proxy switch, this attempts to
 read the controller status register used by the Insnrg app; it does not measure

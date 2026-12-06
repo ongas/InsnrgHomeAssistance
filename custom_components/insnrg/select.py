@@ -20,6 +20,7 @@ KEYS_TO_CHECK = [
     "SPA",
     "MODE",
     "PUMP_SPEED",
+    "CHLORINATOR",
     "TIMERS",
     "OUTLET_1",
     "OUTLET_2",
@@ -104,9 +105,9 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
         if not isinstance(device, dict):
             return None
         device_id = device.get("deviceId")
-        if self.entity_description.key == "PUMP_SPEED" and device_id != "PUMP_SPEED":
+        if self.entity_description.key in ("PUMP_SPEED", "CHLORINATOR") and device_id != self.entity_description.key:
             return None
-        if device_id in ("LIGHT_MODE", "PUMP_SPEED"):
+        if device_id in ("LIGHT_MODE", "PUMP_SPEED", "CHLORINATOR"):
             return device.get("modeValue") or None
 
         switch_status = str(device.get("switchStatus", "")).strip().upper()
@@ -130,18 +131,21 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
 
     @property
     def available(self):
-        """A pump-speed select is unavailable while its device is not reported."""
-        if self.entity_description.key == "PUMP_SPEED":
-            device = self.coordinator.data.get("PUMP_SPEED")
-            return super().available and isinstance(device, dict) and device.get("deviceId") == "PUMP_SPEED"
-        return super().available
+        """A select is unavailable when its device is not reported."""
+        key = self.entity_description.key
+        device = self.coordinator.data.get(key)
+        if not super().available or not isinstance(device, dict):
+            return False
+        if key in ("PUMP_SPEED", "CHLORINATOR"):
+            return device.get("deviceId") == key
+        return True
 
     @property
     def current_option(self):
         """Return the current selected option."""
-        # Pump speed is a reported mode; always reflect the latest discovery
-        # result instead of retaining an optimistic (potentially stale) value.
-        if self.entity_description.key == "PUMP_SPEED":
+        # These are reported modes; reflect discovery rather than retaining
+        # an optimistic (potentially stale) value.
+        if self.entity_description.key in ("PUMP_SPEED", "CHLORINATOR"):
             return self._get_current_option_from_coordinator()
         # Always return _attr_current_option for optimistic updates
         return self._attr_current_option
@@ -151,9 +155,9 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
         """Return the list of available options."""
         key = self.entity_description.key
         available_keys = list(self.coordinator.data.keys())
-        if key == "PUMP_SPEED":
+        if key in ("PUMP_SPEED", "CHLORINATOR"):
             device = self.coordinator.data.get(key)
-            if not isinstance(device, dict) or device.get("deviceId") != "PUMP_SPEED":
+            if not isinstance(device, dict) or device.get("deviceId") != key:
                 return []
         if key not in self.coordinator.data:
             _LOGGER.error(
@@ -167,7 +171,7 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
             )
             return []
         deviceId = value["deviceId"]
-        if deviceId == "PUMP_SPEED":
+        if deviceId in ("PUMP_SPEED", "CHLORINATOR"):
             return value.get("modeList", [])
         timerDevices = [
             "TIMER_1_STATUS",
@@ -198,11 +202,11 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
             _LOGGER.warning("Cannot select option: device %s is unavailable", self.entity_description.key)
             return
         deviceId = device["deviceId"]
-        if self.entity_description.key == "PUMP_SPEED" and deviceId != "PUMP_SPEED":
-            _LOGGER.warning("Cannot select option: pump speed device is not reported")
+        if self.entity_description.key in ("PUMP_SPEED", "CHLORINATOR") and deviceId != self.entity_description.key:
+            _LOGGER.warning("Cannot select option: %s device is not reported", self.entity_description.key)
             return
-        if deviceId == "PUMP_SPEED" and option not in self.options:
-            _LOGGER.warning("Ignoring unreported pump speed preset %r", option)
+        if deviceId in ("PUMP_SPEED", "CHLORINATOR") and option not in self.options:
+            _LOGGER.warning("Ignoring unreported %s preset %r", deviceId, option)
             return
         self._attr_current_option = option
         self.async_write_ha_state()
@@ -217,7 +221,7 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
             api_call_task = asyncio.create_task(
                 self.insnrg_pool.change_light_mode(option, supportCmd)
             )
-        elif deviceId == "PUMP_SPEED":
+        elif deviceId in ("PUMP_SPEED", "CHLORINATOR"):
             api_call_task = asyncio.create_task(
                 self.insnrg_pool.set_pump_value(option, deviceId)
             )

@@ -1,18 +1,26 @@
 """Sensor platform for the Insnrg Pool sensor."""
 from __future__ import annotations
+import logging
+import math
+
 from homeassistant.components.sensor import (
+    SensorDeviceClass,
     SensorEntity,
     SensorEntityDescription,
+    SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_EMAIL,
+    UnitOfElectricPotential,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import InsnrgPoolEntity
 from .const import DOMAIN, TEMP_SENSOR_KEY
+
+_LOGGER = logging.getLogger(__name__)
 KEYS_TO_CHECK = ["PH", "ORP", TEMP_SENSOR_KEY]
 
 TEMP_SENSOR_DESCRIPTION = SensorEntityDescription(
@@ -43,7 +51,10 @@ async def async_setup_entry(
                 sersor_descriptions.append(SensorEntityDescription(
                     key=key,
                     name=coordinator.data[key]['name'],
-                    icon="mdi:coolant-temperature",
+                    icon="mdi:flash" if key == "ORP" else "mdi:coolant-temperature",
+                    device_class=SensorDeviceClass.PH if key == "PH" else SensorDeviceClass.VOLTAGE,
+                    state_class=SensorStateClass.MEASUREMENT,
+                    native_unit_of_measurement=UnitOfElectricPotential.MILLIVOLT if key == "ORP" else None,
                 ))
     entities = [
         InsnrgPoolSensor(coordinator, config_entry.data[CONF_EMAIL], description)
@@ -86,8 +97,23 @@ class InsnrgPoolSensor(InsnrgPoolEntity, SensorEntity):
     @property
     def native_value(self):
         """State of the sensor."""
-        return self.coordinator.data[self.entity_description.key][
-            "temperatureSensorStatus"].get("value")
+        device = self.coordinator.data.get(self.entity_description.key)
+        if not isinstance(device, dict):
+            return None
+        status = device.get("temperatureSensorStatus")
+        if not isinstance(status, dict):
+            return None
+        value = status.get("value")
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        try:
+            numeric_value = float(value)
+            if math.isfinite(numeric_value):
+                return numeric_value
+        except (ValueError, TypeError, OverflowError):
+            pass
+        _LOGGER.warning("Invalid %s value: %r", self.entity_description.key, value)
+        return None
 
 class InsnrgPoolTempSensor(InsnrgPoolEntity, SensorEntity):
     """Sensor representing Insnrg Pool Temperature data."""

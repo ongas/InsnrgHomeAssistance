@@ -36,6 +36,7 @@ async def test_select_setup_creates_expected_entities(hass):
 
     entities = add_entities.call_args[0][0]
     assert len(entities) == 3
+    assert all(entity.entity_description.key != "CHLORINATOR" for entity in entities)
     pump = next(entity for entity in entities if entity.entity_description.key == "PUMP_SPEED")
     assert pump.unique_id == "insnrg_PUMP_SPEED"
     assert pump.available is False
