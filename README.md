@@ -36,6 +36,13 @@ The Insnrg custom integration sets up 38 sensors:
 - **VF Contact data for each of the 1 Vi-VF Contact and 3 Hub-VF Contacts**:
   - Heat Pump, Gas
 
+The Vi VF contact also has a separate **VF Contact - Heat Pump Status**
+binary sensor. Unlike the mode select and its proxy switch, this attempts to
+read the controller status register used by the Insnrg app; it does not measure
+compressor operation or power. It is unknown if the register cannot be read
+or the account has more than one system. It is refreshed with the integration's
+regular polling, so it is not instantaneous.
+
 ---
 
 ## **Installing the Insnrg Custom Integration in Home Assistant via HACS**

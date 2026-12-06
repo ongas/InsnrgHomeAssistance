@@ -1,10 +1,12 @@
-from aiohttp import ClientSession
+import asyncio
+from aiohttp import ClientError, ClientSession
 from .exceptions import InsnrgPoolError
 import logging
 
 _LOGGER = logging.getLogger(__name__)
 LOGIN_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/login"
 CMD_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/cmd"
+SYSTEM_VALUES_URL = "https://q5nhxjkqu4.execute-api.us-east-2.amazonaws.com/prod/items"
 
 
 class InsnrgPool:
@@ -119,6 +121,10 @@ class InsnrgPool:
                         }
                     if "options" in item:
                         result_dict[device_id]["modeList"] = item["options"]
+                # The app reads the Vi VF contact's actual status separately
+                # from the voice API's mode. Do not infer it from the mode.
+                if "VF_CONTACT_1" in result_dict:
+                    result_dict["VF_CONTACT_1"]["contactStatus"] = await self._get_vf_contact_status(data)
                 results = result_dict
                 _LOGGER.debug(f"Parsed result_dict: {results}")
             else:
@@ -126,6 +132,52 @@ class InsnrgPool:
         else:
             raise InsnrgPoolError(resp.status, "Login failed.")
         return results
+
+    async def _get_vf_contact_status(self, login_data):
+        """Read the Vi contact status register, or None when it cannot be verified."""
+        devices = login_data.get("devices", [])
+        # The voice API does not select a system for getall; avoid attributing
+        # a status to the wrong system when an account has multiple systems.
+        if (
+            not isinstance(devices, list)
+            or len(devices) != 1
+            or not isinstance(devices[0], dict)
+            or not devices[0].get("serial")
+        ):
+            return None
+        try:
+            async with asyncio.timeout(10):
+                response = await self._session.post(
+                    SYSTEM_VALUES_URL,
+                    headers={"Authorization": f"Bearer {login_data['auth']['idToken']}"},
+                    json={
+                        "systemId": devices[0]["serial"],
+                        "index": "getBySystemIdByModbusReg",
+                        "fromReg": 168,
+                        "toReg": 168,
+                    },
+                )
+                if response.status != 200:
+                    _LOGGER.debug("VF contact status query failed: HTTP %s", response.status)
+                    return None
+                payload = await response.json(content_type=None)
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                return None
+            matches = [
+                item for item in payload["data"]
+                if isinstance(item, dict)
+                and item.get("deviceType") == "chlorinator"
+                and item.get("modbusReg") == 168
+            ]
+            if len(matches) != 1:
+                return None
+            values = matches[0].get("modbusVal")
+            if not isinstance(values, list) or not values or type(values[0]) is not int:
+                return None
+            return {0: False, 1: True}.get(values[0])
+        except (ClientError, KeyError, TypeError, ValueError, OSError):
+            _LOGGER.debug("Unable to read VF contact status", exc_info=True)
+            return None
 
     async def turn_the_switch(self, mode, deviceId):
         LOGIN_DATA = {

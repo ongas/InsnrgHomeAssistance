@@ -4,7 +4,7 @@ import pytest
 import json
 from pathlib import Path
 
-from custom_components.insnrg.call_api import CMD_URL, LOGIN_URL, InsnrgPool
+from custom_components.insnrg.call_api import CMD_URL, LOGIN_URL, SYSTEM_VALUES_URL, InsnrgPool
 
 
 def _response(status, payload):
@@ -173,3 +173,93 @@ async def test_get_insnrg_pool_data_with_realistic_fixture_payload():
     assert data["VF_CONTACT_1"]["switchStatus"] == "ON"
     assert data["VF_CONTACT_1"]["toggleStatus"] == "OFF"
     assert data["POOL_CONTROL"]["temperatureSensorStatus"]["value"] == 8.5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("value", "expected"), [(0, False), (1, True), (2, None)])
+async def test_vf_contact_status_comes_from_app_register(value, expected):
+    login = {
+        "auth": {"idToken": "token123"},
+        "user": {"userId": "user-1"},
+        "devices": [{"serial": "system-1"}],
+    }
+    getall = [{
+        "deviceId": "VF_CONTACT_1",
+        "name": "VF Contact - Heat Pump",
+        "type": ["SWITCH"],
+        "properties": [{"namespace": "Alexa.PowerController", "value": "ON"}],
+    }]
+    registers = {"data": [
+        {"deviceType": "expansion", "modbusReg": 168, "modbusVal": [1]},
+        {"deviceType": "chlorinator", "modbusReg": 168, "modbusVal": [value]},
+    ]}
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=[
+        _response(200, login), _response(200, getall), _response(200, registers),
+    ])
+
+    data = await InsnrgPool(session, "user", "password").get_insnrg_pool_data()
+
+    assert data["VF_CONTACT_1"]["switchStatus"] == "ON"
+    assert data["VF_CONTACT_1"]["contactStatus"] is expected
+    session.post.assert_any_await(
+        SYSTEM_VALUES_URL,
+        headers={"Authorization": "Bearer token123"},
+        json={"systemId": "system-1", "index": "getBySystemIdByModbusReg",
+              "fromReg": 168, "toReg": 168},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("devices", [[], [{"serial": "one"}, {"serial": "two"}]])
+async def test_vf_contact_status_does_not_guess_system(devices):
+    session = MagicMock()
+    session.post = AsyncMock()
+    api = InsnrgPool(session, "user", "password")
+
+    assert await api._get_vf_contact_status({"devices": devices}) is None
+    session.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_vf_contact_status_failure_does_not_fabricate_state():
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(403, {}))
+    api = InsnrgPool(session, "user", "password")
+
+    assert await api._get_vf_contact_status({
+        "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
+    }) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registers", [
+    [],
+    [{"deviceType": "chlorinator", "modbusReg": 168, "modbusVal": []}],
+    [{"deviceType": "chlorinator", "modbusReg": 168, "modbusVal": ["ON"]}],
+    [
+        {"deviceType": "chlorinator", "modbusReg": 168, "modbusVal": [0]},
+        {"deviceType": "chlorinator", "modbusReg": 168, "modbusVal": [1]},
+    ],
+])
+async def test_vf_contact_status_rejects_missing_or_ambiguous_register(registers):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": registers}))
+    api = InsnrgPool(session, "user", "password")
+
+    assert await api._get_vf_contact_status({
+        "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
+    }) is None
+
+
+@pytest.mark.asyncio
+async def test_vf_contact_network_failure_is_nonfatal():
+    from aiohttp import ClientError
+
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=ClientError("network error"))
+    api = InsnrgPool(session, "user", "password")
+
+    assert await api._get_vf_contact_status({
+        "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
+    }) is None
