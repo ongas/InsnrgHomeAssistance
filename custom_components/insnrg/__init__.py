@@ -16,7 +16,7 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
-from .const import ATTRIBUTION, CONF_SYSTEM_ID, DOMAIN
+from .const import ATTRIBUTION, CONF_SYSTEM_ID, DOMAIN, TEMPERATURE_TARGETS
 
 PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR]
 _LOGGER = logging.getLogger(__name__)
@@ -72,7 +72,9 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
     def _clear_register_readings(data):
         """Discard system-specific readings without mutating an in-flight result."""
         data = dict(data)
-        for key, field in (("POOL_CONTROL", "appPoolSetTemperature"), ("VF_CONTACT_1", "contactStatus")):
+        fields = [(key, target["field"]) for key, target in TEMPERATURE_TARGETS.items()]
+        fields.append(("VF_CONTACT_1", "contactStatus"))
+        for key, field in fields:
             if isinstance(data.get(key), dict):
                 data[key] = {**data[key], field: None}
         return data

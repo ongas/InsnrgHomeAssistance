@@ -1,7 +1,7 @@
 import asyncio
 from aiohttp import ClientError, ClientSession
 from .exceptions import InsnrgPoolError
-from .const import SYSTEMS_KEY
+from .const import SYSTEMS_KEY, TEMPERATURE_TARGETS
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -145,10 +145,11 @@ class InsnrgPool:
                 # from the voice API's mode. Do not infer it from the mode.
                 if "VF_CONTACT_1" in result_dict:
                     result_dict["VF_CONTACT_1"]["contactStatus"] = await self._get_vf_contact_status(data)
-                if "POOL_CONTROL" in result_dict:
-                    result_dict["POOL_CONTROL"]["appPoolSetTemperature"] = (
-                        await self._get_pool_set_temperature(data)
-                    )
+                for key, target in TEMPERATURE_TARGETS.items():
+                    if key in result_dict:
+                        result_dict[key][target["field"]] = await self._get_temperature_setpoint(
+                            data, target["register"]
+                        )
                 devices = data.get("devices", [])
                 result_dict[SYSTEMS_KEY] = [
                     {"serial": device["serial"], "name": device.get("name") or ""}
@@ -165,8 +166,8 @@ class InsnrgPool:
             raise InsnrgPoolError(resp.status, "Login failed.")
         return results
 
-    async def _get_pool_set_temperature(self, login_data):
-        """Read the pool target from the register used by the Insnrg app."""
+    async def _get_temperature_setpoint(self, login_data, register):
+        """Read a half-degree target from the selected system's chlorinator."""
         system_id = self._selected_system_id(login_data)
         if system_id is None:
             return None
@@ -178,8 +179,8 @@ class InsnrgPool:
                     json={
                         "systemId": system_id,
                         "index": "getBySystemIdByModbusReg",
-                        "fromReg": 65048,
-                        "toReg": 65048,
+                        "fromReg": register,
+                        "toReg": register,
                     },
                 )
                 if response.status != 200:
@@ -191,7 +192,7 @@ class InsnrgPool:
                 item for item in payload["data"]
                 if isinstance(item, dict)
                 and item.get("deviceType") == "chlorinator"
-                and item.get("modbusReg") == 65048
+                and item.get("modbusReg") == register
             ]
             if len(matches) != 1:
                 return None
@@ -204,7 +205,7 @@ class InsnrgPool:
                 return None
             return value / 2
         except (ClientError, KeyError, TypeError, ValueError, OSError, TimeoutError):
-            _LOGGER.debug("Unable to read the pool target register", exc_info=True)
+            _LOGGER.debug("Unable to read the temperature target register %s", register, exc_info=True)
             return None
 
     async def _get_vf_contact_status(self, login_data):

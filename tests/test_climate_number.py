@@ -10,7 +10,7 @@ from homeassistant.util.unit_system import METRIC_SYSTEM
 
 import custom_components.insnrg.climate as climate_module
 from custom_components.insnrg.climate import InsnrgPoolClimate
-from custom_components.insnrg.number import InsnrgPoolNumber, InsnrgPoolTemperatureNumber
+from custom_components.insnrg.number import InsnrgPoolNumber, InsnrgTemperatureNumber as InsnrgPoolTemperatureNumber
 
 
 def _entry():
@@ -102,6 +102,25 @@ def test_pool_target_tracks_app_data_and_never_falls_back_to_stale_voice_data(ha
     coordinator.data["POOL_CONTROL"]["appPoolSetTemperature"] = 30.5
     assert entity.native_target_temperature == 30.5
     coordinator.data["POOL_CONTROL"]["appPoolSetTemperature"] = None
+    assert entity.native_target_temperature is None
+
+
+def test_spa_climate_target_uses_app_data_not_current_temperature(hass):
+    coordinator = MagicMock()
+    coordinator.data = {
+        "SPA_CONTROL": {
+            "appSpaSetTemperature": 34.5,
+            "thermostatStatus": {"value": 19.5, "ggSpaSetTemperature": 34},
+            "temperatureSensorStatus": {"value": 19.5},
+        }
+    }
+    with patch("custom_components.insnrg.climate.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolClimate(
+            coordinator, hass, _entry(), ClimateEntityDescription(key="SPA_CONTROL")
+        )
+    assert entity.native_target_temperature == 34.5
+    assert entity.native_current_temperature == 19.5
+    coordinator.data["SPA_CONTROL"]["appSpaSetTemperature"] = None
     assert entity.native_target_temperature is None
 
 
@@ -382,15 +401,19 @@ async def test_pool_temperature_number_does_not_confirm_after_system_change(hass
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change_system", [False, True])
-async def test_pool_temperature_number_polls_real_readback(hass, change_system):
+@pytest.mark.parametrize(
+    ("key", "field"),
+    [("POOL_CONTROL", "appPoolSetTemperature"), ("SPA_CONTROL", "appSpaSetTemperature")],
+)
+async def test_temperature_number_polls_real_readback(hass, change_system, key, field):
     coordinator = MagicMock()
     hass.loop.time.return_value = 0
     coordinator._system_revision = 1
     coordinator.last_update_success = True
     coordinator.data = {
-        "POOL_CONTROL": {
-            "deviceId": "POOL_CONTROL",
-            "appPoolSetTemperature": 30.5,
+        key: {
+            "deviceId": key,
+            field: 30.5,
             "thermostatStatus": {"valueMin": 10, "valueMax": 40},
         },
     }
@@ -398,12 +421,12 @@ async def test_pool_temperature_number_polls_real_readback(hass, change_system):
     async def refresh():
         if change_system:
             coordinator._system_revision += 1
-        coordinator.data["POOL_CONTROL"]["appPoolSetTemperature"] = 31
+        coordinator.data[key][field] = 31
 
     coordinator.async_request_refresh = AsyncMock(side_effect=refresh)
     with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
         entity = InsnrgPoolTemperatureNumber(
-            coordinator, hass, _entry(), NumberEntityDescription(key="POOL_CONTROL")
+            coordinator, hass, _entry(), NumberEntityDescription(key=key)
         )
     entity.async_write_ha_state = MagicMock()
     entity.insnrg_pool.set_thermostat_temp = AsyncMock(return_value=True)
@@ -415,3 +438,26 @@ async def test_pool_temperature_number_polls_real_readback(hass, change_system):
         else:
             await entity.async_set_native_value(31)
     coordinator.async_request_refresh.assert_awaited_once()
+    entity.insnrg_pool.set_thermostat_temp.assert_awaited_once_with(31, key)
+
+
+@pytest.mark.asyncio
+async def test_spa_target_unknown_never_sends_command(hass):
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.data = {
+        "SPA_CONTROL": {
+            "deviceId": "SPA_CONTROL",
+            "appSpaSetTemperature": None,
+            "thermostatStatus": {"value": 19.5, "valueMin": 10, "valueMax": 40},
+        }
+    }
+    with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolTemperatureNumber(
+            coordinator, hass, _entry(), NumberEntityDescription(key="SPA_CONTROL")
+        )
+    entity.insnrg_pool.set_thermostat_temp = AsyncMock()
+    assert entity.native_value is None
+    with pytest.raises(HomeAssistantError, match="spa target is unavailable"):
+        await entity.async_set_native_value(35)
+    entity.insnrg_pool.set_thermostat_temp.assert_not_awaited()

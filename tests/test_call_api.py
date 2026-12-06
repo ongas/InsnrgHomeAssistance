@@ -274,15 +274,110 @@ async def test_pool_target_reads_the_app_register(raw_value):
     ]}))
     api = InsnrgPool(session, "user", "password")
 
-    assert await api._get_pool_set_temperature({
+    assert await api._get_temperature_setpoint({
         "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
-    }) == 30.5
+    }, 65048) == 30.5
     session.post.assert_awaited_once_with(
         SYSTEM_VALUES_URL,
         headers={"Authorization": "Bearer token123"},
         json={"systemId": "system-1", "index": "getBySystemIdByModbusReg",
               "fromReg": 65048, "toReg": 65048},
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_value", [[69], ["69"], 69, "69"])
+async def test_spa_target_reads_selected_system_register(raw_value):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": [
+        {"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": raw_value},
+    ]}))
+    api = InsnrgPool(session, "user", "password", system_id="two")
+
+    assert await api._get_temperature_setpoint({
+        "devices": [{"serial": "one"}, {"serial": "two"}], "auth": {"idToken": "token123"}
+    }, 65049) == 34.5
+    session.post.assert_awaited_once_with(
+        SYSTEM_VALUES_URL,
+        headers={"Authorization": "Bearer token123"},
+        json={"systemId": "two", "index": "getBySystemIdByModbusReg",
+              "fromReg": 65049, "toReg": 65049},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("registers", [
+    [],
+    [{"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": []}],
+    [{"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": [True]}],
+    [{"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": [100]}],
+    [{"deviceType": "expansion", "modbusReg": 65049, "modbusVal": [69]}],
+    [
+        {"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": [69]},
+        {"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": [70]},
+    ],
+])
+async def test_spa_target_rejects_unreliable_registers(registers):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": registers}))
+    api = InsnrgPool(session, "user", "password")
+    assert await api._get_temperature_setpoint({
+        "devices": [{"serial": "one"}], "auth": {"idToken": "token123"}
+    }, 65049) is None
+
+
+@pytest.mark.asyncio
+async def test_refresh_attaches_app_target_to_spa_data():
+    login = {
+        "auth": {"idToken": "token123"},
+        "user": {"userId": "user-1"},
+        "devices": [{"serial": "system-1"}],
+    }
+    getall = [{
+        "deviceId": "SPA_CONTROL",
+        "name": "Spa thermostat",
+        "type": ["THERMOSTAT"],
+        "properties": [{"namespace": "Alexa.ThermostatController", "value": {"value": 19.5}}],
+    }]
+    registers = {"data": [
+        {"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": [69]},
+    ]}
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=[
+        _response(200, login), _response(200, getall), _response(200, registers),
+    ])
+    data = await InsnrgPool(session, "user", "password").get_insnrg_pool_data()
+    assert data["SPA_CONTROL"]["appSpaSetTemperature"] == 34.5
+    assert data["SPA_CONTROL"]["thermostatStatus"]["value"] == 19.5
+
+
+@pytest.mark.asyncio
+async def test_refresh_attaches_distinct_pool_and_spa_targets():
+    login = {
+        "auth": {"idToken": "token123"},
+        "user": {"userId": "user-1"},
+        "devices": [{"serial": "one"}, {"serial": "two"}],
+    }
+    getall = [
+        {"deviceId": key, "name": key, "type": ["THERMOSTAT"], "properties": []}
+        for key in ("POOL_CONTROL", "SPA_CONTROL")
+    ]
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=[
+        _response(200, login),
+        _response(200, getall),
+        _response(200, {"data": [
+            {"deviceType": "chlorinator", "modbusReg": 65048, "modbusVal": [61]},
+        ]}),
+        _response(200, {"data": [
+            {"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": [69]},
+        ]}),
+    ])
+    data = await InsnrgPool(session, "user", "password", system_id="two").get_insnrg_pool_data()
+    assert data["POOL_CONTROL"]["appPoolSetTemperature"] == 30.5
+    assert data["SPA_CONTROL"]["appSpaSetTemperature"] == 34.5
+    assert [call.kwargs["json"]["systemId"] for call in session.post.await_args_list[2:]] == ["two", "two"]
+    assert [call.kwargs["json"]["fromReg"] for call in session.post.await_args_list[2:]] == [65048, 65049]
 
 
 @pytest.mark.asyncio
@@ -331,9 +426,9 @@ async def test_pool_target_rejects_unreliable_registers(registers):
     session.post = AsyncMock(return_value=_response(200, {"data": registers}))
     api = InsnrgPool(session, "user", "password")
 
-    assert await api._get_pool_set_temperature({
+    assert await api._get_temperature_setpoint({
         "devices": [{"serial": "system-1"}], "auth": {"idToken": "token123"}
-    }) is None
+    }, 65048) is None
 
 
 @pytest.mark.asyncio
@@ -342,9 +437,9 @@ async def test_pool_target_is_not_guessed_with_multiple_systems():
     session.post = AsyncMock()
     api = InsnrgPool(session, "user", "password")
 
-    assert await api._get_pool_set_temperature({
+    assert await api._get_temperature_setpoint({
         "devices": [{"serial": "one"}, {"serial": "two"}]
-    }) is None
+    }, 65048) is None
     session.post.assert_not_awaited()
 
 
@@ -357,10 +452,10 @@ async def test_selected_system_uses_chlorinator_not_expansion_target():
     ]}))
     api = InsnrgPool(session, "user", "password", system_id="two")
 
-    assert await api._get_pool_set_temperature({
+    assert await api._get_temperature_setpoint({
         "devices": [{"serial": "one"}, {"serial": "two"}],
         "auth": {"idToken": "token123"},
-    }) == 30.5
+    }, 65048) == 30.5
     assert session.post.await_args.kwargs["json"]["systemId"] == "two"
 
 
@@ -374,7 +469,7 @@ async def test_selected_system_must_exist_exactly_once(devices):
     session.post = AsyncMock()
     api = InsnrgPool(session, "user", "password", system_id="two")
 
-    assert await api._get_pool_set_temperature({"devices": devices}) is None
+    assert await api._get_temperature_setpoint({"devices": devices}, 65048) is None
     assert await api._get_vf_contact_status({"devices": devices}) is None
     session.post.assert_not_awaited()
 

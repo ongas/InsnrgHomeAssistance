@@ -17,7 +17,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers import aiohttp_client
 from . import InsnrgPoolEntity
-from .const import DOMAIN
+from .const import DOMAIN, TEMPERATURE_TARGETS
 from .polling_mixin import PollingMixin, STARTER_ICON
 import logging
 _LOGGER = logging.getLogger(__name__)
@@ -44,20 +44,21 @@ async def async_setup_entry(
         InsnrgPoolNumber(coordinator, hass, config_entry, description)
         for description in number_descriptions
     ]
-    if "POOL_CONTROL" in coordinator.data:
-        entities.append(
-            InsnrgPoolTemperatureNumber(
-                coordinator,
-                hass,
-                config_entry,
-                NumberEntityDescription(key="POOL_CONTROL", name="Pool Heater Target"),
+    for key, target in TEMPERATURE_TARGETS.items():
+        if key in coordinator.data:
+            entities.append(
+                InsnrgTemperatureNumber(
+                    coordinator,
+                    hass,
+                    config_entry,
+                    NumberEntityDescription(key=key, name=f"{target['name']} Heater Target"),
+                )
             )
-        )
     async_add_entities(entities, False)
 
 
-class InsnrgPoolTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
-    """Pool setpoint, reported by the selected system's app register."""
+class InsnrgTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
+    """Temperature setpoint reported by the selected system's app register."""
 
     _attr_mode = NumberMode.BOX
     _attr_native_unit_of_measurement = UnitOfTemperature.CELSIUS
@@ -71,6 +72,8 @@ class InsnrgPoolTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
             entry.data[CONF_PASSWORD],
         )
         self.hass = hass
+        self._target_field = TEMPERATURE_TARGETS[description.key]["field"]
+        self._target_name = TEMPERATURE_TARGETS[description.key]["name"].lower()
 
     @property
     def native_min_value(self):
@@ -83,12 +86,12 @@ class InsnrgPoolTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
     @property
     def native_value(self):
         data = (self.coordinator.data or {}).get(self.entity_description.key, {})
-        return data.get("appPoolSetTemperature")
+        return data.get(self._target_field)
 
     async def async_set_native_value(self, value: float) -> None:
         """Send the upstream command and confirm the selected system's readback."""
         if not self.coordinator.last_update_success or self.native_value is None:
-            raise HomeAssistantError("The selected system's pool target is unavailable.")
+            raise HomeAssistantError(f"The selected system's {self._target_name} target is unavailable.")
         if value == self.native_value:
             return
         revision = self.coordinator._system_revision
@@ -96,7 +99,7 @@ class InsnrgPoolTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
         def selected_system_value():
             if self.coordinator._system_revision != revision:
                 raise HomeAssistantError(
-                    "The register system changed while confirming the pool target."
+                    f"The register system changed while confirming the {self._target_name} target."
                 )
             return self.native_value if self.coordinator.last_update_success else None
 
@@ -113,10 +116,12 @@ class InsnrgPoolTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
                     entity_type="target temperature", animation_task=animation_task,
                 )
                 if not confirmed:
-                    raise HomeAssistantError("Pool target change was not confirmed by the selected system.")
+                    raise HomeAssistantError(
+                        f"{self._target_name.title()} target change was not confirmed by the selected system."
+                    )
             else:
                 _LOGGER.error("Failed to set the temperature for %s.", self.entity_id)
-                raise HomeAssistantError("Pool target command failed.")
+                raise HomeAssistantError(f"{self._target_name.title()} target command failed.")
         finally:
             animation_task.cancel()
             await asyncio.gather(animation_task, return_exceptions=True)

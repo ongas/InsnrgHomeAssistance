@@ -122,6 +122,33 @@ async def test_number_setup_adds_pool_target_without_removing_climate_during_mig
 
 
 @pytest.mark.asyncio
+async def test_number_setup_adds_separate_pool_and_spa_targets(hass):
+    from custom_components.insnrg import number
+
+    entry = _entry()
+    coordinator = MagicMock()
+    coordinator.data = {
+        "POOL_CONTROL": {
+            "deviceId": "POOL_CONTROL", "appPoolSetTemperature": 30.5,
+            "thermostatStatus": {"valueMin": 10, "valueMax": 40},
+        },
+        "SPA_CONTROL": {
+            "deviceId": "SPA_CONTROL", "appSpaSetTemperature": 34.5,
+            "thermostatStatus": {"valueMin": 10, "valueMax": 40},
+        },
+    }
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    add_entities = MagicMock()
+    with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        await number.async_setup_entry(hass, entry, add_entities)
+    entities = {entity.entity_description.key: entity for entity in add_entities.call_args[0][0]}
+    assert entities["POOL_CONTROL"].unique_id == "insnrg_POOL_CONTROL"
+    assert entities["POOL_CONTROL"].native_value == 30.5
+    assert entities["SPA_CONTROL"].unique_id == "insnrg_SPA_CONTROL"
+    assert entities["SPA_CONTROL"].native_value == 34.5
+
+
+@pytest.mark.asyncio
 async def test_sensor_setup_creates_pool_temp_and_ph_sensor(hass):
     from custom_components.insnrg import sensor
 

@@ -97,6 +97,7 @@ async def test_selection_persists_and_clears_old_registers_before_refresh(hass):
         coordinator = InsnrgPoolDataUpdateCoordinator(hass, entry)
     original = {
         "POOL_CONTROL": {"appPoolSetTemperature": 32.5, "name": "Pool"},
+        "SPA_CONTROL": {"appSpaSetTemperature": 37.5, "name": "Spa"},
         "VF_CONTACT_1": {"contactStatus": True},
     }
     coordinator.data = original
@@ -110,8 +111,10 @@ async def test_selection_persists_and_clears_old_registers_before_refresh(hass):
     )
     cleared = coordinator.async_set_updated_data.call_args.args[0]
     assert cleared["POOL_CONTROL"] == {"appPoolSetTemperature": None, "name": "Pool"}
+    assert cleared["SPA_CONTROL"] == {"appSpaSetTemperature": None, "name": "Spa"}
     assert cleared["VF_CONTACT_1"]["contactStatus"] is None
     assert original["POOL_CONTROL"]["appPoolSetTemperature"] == 32.5
+    assert original["SPA_CONTROL"]["appSpaSetTemperature"] == 37.5
     coordinator.async_request_refresh.assert_awaited_once()
 
 
@@ -127,7 +130,9 @@ async def test_inflight_old_system_results_are_cleared(hass):
     async def read_data():
         started.set()
         await finish.wait()
-        return {"POOL_CONTROL": {"appPoolSetTemperature": 32.5}, "VF_CONTACT_1": {"contactStatus": True}}
+        return {"POOL_CONTROL": {"appPoolSetTemperature": 32.5},
+                "SPA_CONTROL": {"appSpaSetTemperature": 37.5},
+                "VF_CONTACT_1": {"contactStatus": True}}
 
     coordinator.insnrg_pool.get_insnrg_pool_data = read_data
     task = asyncio.create_task(coordinator._async_update_data())
@@ -137,4 +142,5 @@ async def test_inflight_old_system_results_are_cleared(hass):
     finish.set()
     result = await task
     assert result["POOL_CONTROL"]["appPoolSetTemperature"] is None
+    assert result["SPA_CONTROL"]["appSpaSetTemperature"] is None
     assert result["VF_CONTACT_1"]["contactStatus"] is None

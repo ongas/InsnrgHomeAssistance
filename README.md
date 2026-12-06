@@ -51,7 +51,7 @@ or no system can be identified unambiguously. It is refreshed with the
 integration's regular polling, so it is not instantaneous.
 
 The **App Register System** selector chooses the account system used for the
-pool target and Vi VF contact status register readings. The selection persists
+pool and spa target and Vi VF contact status register readings. The selection persists
 across restarts. A single system is selected automatically; for multiple systems
 choose the serial shown in the Insnrg app. The Home Assistant selection and
 Insnrg's account-side selection are separate: changing either one does not
@@ -62,7 +62,7 @@ data cannot be verified, the readings remain unknown.
 
 Like the [upstream integration](https://github.com/jaringuyen/InsnrgHomeAssistance/blob/7e1cd643bf4d81b4e140d3a63af8fdd10e9ab6cf/custom_components/insnrg/call_api.py),
 this integration uses Insnrg's third-party voice API for device discovery and
-controls, including setting pool temperature. These requests send a user ID
+controls, including setting pool and spa temperatures. These requests send a user ID
 and, for controls, a device ID; they do **not** send the Home Assistant
 selector's system ID. Insnrg's server determines the system used by those
 requests. The integration does not know whether the server uses the app's
@@ -75,7 +75,7 @@ the relevant Insnrg account and voice-control settings; matching register
 readings do not by themselves prove where a control command will be sent.
 An accepted command is not proof that the intended system applied it: confirm
 the reported setpoint on the intended system when a target is changed. The
-pool target number uses the selected register for readback and reports an
+pool and spa target numbers use the selected registers for readback and report an
 error if a change is not confirmed, but it cannot prevent a command from
 affecting a different system if Insnrg routes it there.
 

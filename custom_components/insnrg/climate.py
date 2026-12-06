@@ -16,11 +16,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers import aiohttp_client
 from . import InsnrgPoolEntity
-from .const import DOMAIN
+from .const import DOMAIN, TEMPERATURE_TARGETS
 from .polling_mixin import PollingMixin, STARTER_ICON
 import logging
 _LOGGER = logging.getLogger(__name__)
-KEYS_TO_CHECK = ["SPA_CONTROL", "POOL_CONTROL"]
+KEYS_TO_CHECK = TEMPERATURE_TARGETS
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -95,8 +95,9 @@ class InsnrgPoolClimate(InsnrgPoolEntity, ClimateEntity, PollingMixin):
     def native_target_temperature(self) -> float | None:
         """Return the most recently reported target, not an unconfirmed request."""
         data = self.coordinator.data[self.entity_description.key]
-        if self.entity_description.key == "POOL_CONTROL" and "appPoolSetTemperature" in data:
-            return data["appPoolSetTemperature"]
+        target = TEMPERATURE_TARGETS.get(self.entity_description.key)
+        if target and target["field"] in data:
+            return data[target["field"]]
         status = data.get("thermostatStatus", {})
         target = status.get("ggPoolSetTemperature")
         return target if target is not None else status.get("value")
