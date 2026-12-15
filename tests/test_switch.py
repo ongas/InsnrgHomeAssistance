@@ -4,6 +4,7 @@ import pytest
 from homeassistant.components.switch import SwitchEntityDescription
 from homeassistant.const import CONF_EMAIL
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.insnrg.const import DOMAIN
 from custom_components.insnrg.switch import (
@@ -214,8 +215,14 @@ async def test_switch_device_disappearance_and_recovery(hass, switch_class):
     switch._handle_coordinator_update()
     assert switch.available is False
     assert switch.is_on is None
-    await switch.async_turn_on()
-    await switch.async_turn_off()
+    if switch_class is InsnrgPoolSelectProxySwitch:
+        with pytest.raises(HomeAssistantError):
+            await switch.async_turn_on()
+        with pytest.raises(HomeAssistantError):
+            await switch.async_turn_off()
+    else:
+        await switch.async_turn_on()
+        await switch.async_turn_off()
     coordinator.insnrg_pool.turn_the_switch.assert_not_awaited()
     hass.services.async_call.assert_not_awaited()
     coordinator.data["VF_CONTACT_1"] = {"switchStatus": "OFF"}
@@ -261,3 +268,32 @@ def test_switch_updates_from_coordinator_refresh(hass: HomeAssistant):
     switch._handle_coordinator_update()
 
     assert switch.is_on
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("select_error", [False, True])
+async def test_vf_proxy_uses_select_confirmation_once(hass, select_error):
+    coordinator = MagicMock()
+    coordinator.data = {"VF_CONTACT_1": {"switchStatus": "ON"}}
+    mock_hass = MagicMock()
+    async def select_call(*args, **kwargs):
+        if select_error:
+            raise HomeAssistantError("not confirmed")
+        coordinator.data["VF_CONTACT_1"]["switchStatus"] = "OFF"
+    mock_hass.services.async_call = AsyncMock(side_effect=select_call)
+    switch = InsnrgPoolSelectProxySwitch(
+        coordinator, "test@example.com",
+        SwitchEntityDescription(key="VF_CONTACT_1"), "VF_CONTACT_1", mock_hass,
+    )
+    switch._get_linked_select_entity_id = MagicMock(return_value="select.heater")
+    switch.async_write_ha_state = MagicMock()
+    switch._async_poll_for_state_change = AsyncMock()
+    with patch("custom_components.insnrg.switch.asyncio.sleep", new=AsyncMock()), \
+         patch.object(switch, "_async_animate_icon", new=AsyncMock()):
+        if select_error:
+            with pytest.raises(HomeAssistantError):
+                await switch.async_turn_off()
+        else:
+            await switch.async_turn_off()
+    switch._async_poll_for_state_change.assert_not_awaited()
+    assert switch.is_on is select_error

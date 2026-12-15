@@ -8,6 +8,7 @@ from homeassistant.components.select import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers import aiohttp_client
 from . import InsnrgPoolEntity
@@ -16,6 +17,10 @@ from .polling_mixin import PollingMixin, STARTER_ICON
 import logging
 
 _LOGGER = logging.getLogger(__name__)
+VF_OFF_ATTEMPTS = 3
+VF_REQUEST_TIMEOUT = 30
+VF_CONFIRM_TIMEOUT = 60
+VF_RETRY_DELAY = 5
 KEYS_TO_CHECK = [
     "SPA",
     "MODE",
@@ -132,6 +137,86 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
             entry.data[CONF_PASSWORD],
         )
         self.hass = hass  # Required for polling mixin
+        self._vf_command_lock = asyncio.Lock()
+        self._vf_command_generation = 0
+        if description.key == "VF_CONTACT_1":
+            self._attr_extra_state_attributes = {
+                "command_status": "idle",
+                "command_attempt": 0,
+                "command_max_attempts": 0,
+            }
+
+    def _set_vf_command_status(self, status, attempt, max_attempts):
+        """Expose command progress separately from the controller-reported mode."""
+        self._attr_extra_state_attributes = {
+            "command_status": status,
+            "command_attempt": attempt,
+            "command_max_attempts": max_attempts,
+        }
+        self.async_write_ha_state()
+
+    async def _async_set_vf_contact(self, option):
+        """Confirm the VF contact mode; retry OFF independently of the caller."""
+        self._vf_command_generation += 1
+        generation = self._vf_command_generation
+        max_attempts = VF_OFF_ATTEMPTS if option == "OFF" else 1
+        async with self._vf_command_lock:
+            if generation != self._vf_command_generation:
+                raise HomeAssistantError("VF contact mode request superseded")
+            original_icon = getattr(self, "_attr_icon", None)
+            attempt = 0
+            try:
+                for attempt in range(1, max_attempts + 1):
+                    if generation != self._vf_command_generation:
+                        raise HomeAssistantError("VF contact mode request superseded")
+                    device = self.coordinator.data.get("VF_CONTACT_1")
+                    if not isinstance(device, dict) or device.get("deviceId") != "VF_CONTACT_1":
+                        raise HomeAssistantError("VF contact mode is unavailable")
+                    self._attr_icon = "mdi:autorenew" if attempt > 1 else STARTER_ICON
+                    self._set_vf_command_status(
+                        "retrying" if attempt > 1 else "requesting",
+                        attempt, max_attempts,
+                    )
+                    try:
+                        async with asyncio.timeout(VF_REQUEST_TIMEOUT):
+                            await self.insnrg_pool.turn_the_switch(option, "VF_CONTACT_1")
+                    except Exception:
+                        _LOGGER.warning("VF contact mode request timed out or failed", exc_info=True)
+                    if generation != self._vf_command_generation:
+                        raise HomeAssistantError("VF contact mode request superseded")
+                    try:
+                        async with asyncio.timeout(VF_CONFIRM_TIMEOUT):
+                            confirmed = await self._async_poll_for_state_change(
+                                self, original_icon, option,
+                                lambda: (
+                                    self._get_current_option_from_coordinator()
+                                    if self.coordinator.last_update_success else None
+                                ),
+                                entity_type="option",
+                                polling_timeout=VF_CONFIRM_TIMEOUT,
+                            )
+                    except Exception:
+                        _LOGGER.warning("VF contact mode confirmation failed", exc_info=True)
+                        confirmed = False
+                    if generation != self._vf_command_generation:
+                        raise HomeAssistantError("VF contact mode request superseded")
+                    if confirmed:
+                        self._set_vf_command_status("confirmed", attempt, max_attempts)
+                        return
+                    if attempt < max_attempts:
+                        self._attr_icon = "mdi:autorenew"
+                        self._set_vf_command_status("retrying", attempt + 1, max_attempts)
+                        await asyncio.sleep(VF_RETRY_DELAY)
+                raise HomeAssistantError(
+                    f"{self.entity_id} did not confirm {option} after {max_attempts} attempts"
+                )
+            except HomeAssistantError:
+                if generation == self._vf_command_generation:
+                    self._set_vf_command_status("failed", attempt, max_attempts)
+                raise
+            finally:
+                self._attr_icon = original_icon
+                self.async_write_ha_state()
 
     def _get_current_option_from_coordinator(self):
         """Helper to get the current option from coordinator data."""
@@ -226,6 +311,9 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
 
     async def async_select_option(self, option: str) -> None:
         """Change the selected option."""
+        if self.entity_description.key == "VF_CONTACT_1":
+            await self._async_set_vf_contact(option)
+            return
         device = self.coordinator.data.get(self.entity_description.key)
         if not isinstance(device, dict) or not device.get("deviceId"):
             _LOGGER.warning("Cannot select option: device %s is unavailable", self.entity_description.key)

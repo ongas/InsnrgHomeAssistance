@@ -1,4 +1,4 @@
-"""Actual VF contact status, separate from the configured operating mode."""
+"""Controller-reported VF contact status, separate from its operating mode."""
 from homeassistant.components.binary_sensor import BinarySensorEntity, BinarySensorEntityDescription
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -12,7 +12,7 @@ async def async_setup_entry(hass, config_entry, async_add_entities):
 
 
 class InsnrgVFContactStatus(CoordinatorEntity, BinarySensorEntity):
-    """Report the controller's contact status, not the heater's compressor."""
+    """Report controller contact status, not the operation of connected equipment."""
 
     entity_description = BinarySensorEntityDescription(
         key="VF_CONTACT_1_STATUS",

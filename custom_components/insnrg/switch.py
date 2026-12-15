@@ -7,6 +7,7 @@ from homeassistant.components.switch import SwitchEntity, SwitchEntityDescriptio
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -357,12 +358,16 @@ class InsnrgPoolSelectProxySwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
         """Set the proxy switch target mode and wait for coordinator confirmation."""
         if not isinstance(self.coordinator.data.get(self._device_id), dict):
             _LOGGER.warning("Cannot set %s: device is not reported", self.entity_id)
+            if self._device_id == "VF_CONTACT_1":
+                raise HomeAssistantError("VF contact mode is unavailable")
             return
         select_entity_id = self._get_linked_select_entity_id()
         if not select_entity_id:
             _LOGGER.error("No linked select entity found for proxy switch %s.", self.entity_id)
             self._update_is_on_from_coordinator()
             self.async_write_ha_state()
+            if self._device_id == "VF_CONTACT_1":
+                raise HomeAssistantError("VF contact mode selector is unavailable")
             return
 
         self._attr_is_on = target_mode == "ON"
@@ -394,8 +399,24 @@ class InsnrgPoolSelectProxySwitch(InsnrgPoolEntity, SwitchEntity, PollingMixin):
                     err,
                 )
                 success = False
+                if self._device_id == "VF_CONTACT_1":
+                    self._update_is_on_from_coordinator()
+                    self.async_write_ha_state()
+                    raise HomeAssistantError(
+                        f"Failed to confirm {target_mode} for {self.entity_id}"
+                    ) from err
 
             if success:
+                if self._device_id == "VF_CONTACT_1":
+                    # The linked select already waited for coordinator confirmation.
+                    self._update_is_on_from_coordinator()
+                    self.async_write_ha_state()
+                    device = self.coordinator.data.get(self._device_id)
+                    if not isinstance(device, dict) or _device_current_option(device) != target_mode:
+                        raise HomeAssistantError(
+                            f"{self.entity_id} no longer reports {target_mode}"
+                        )
+                    return
                 poll_success = await self._async_poll_for_state_change(
                     self,
                     original_icon,
