@@ -12,13 +12,14 @@ from homeassistant.components.sensor import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
     CONF_EMAIL,
+    EntityCategory,
     UnitOfElectricPotential,
     UnitOfTemperature,
 )
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import InsnrgPoolEntity
-from .const import DOMAIN, TEMP_SENSOR_KEY
+from .const import DOMAIN, LAST_MESSAGE_KEY, TEMP_SENSOR_KEY
 
 _LOGGER = logging.getLogger(__name__)
 KEYS_TO_CHECK = ["PH", "ORP", TEMP_SENSOR_KEY]
@@ -33,6 +34,14 @@ PUMP_SPEED_STATUS_DESCRIPTION = SensorEntityDescription(
     key="PUMP_SPEED_STATUS",
     name="Pump Speed Status",
     icon="mdi:pump",
+)
+
+LAST_MESSAGE_DESCRIPTION = SensorEntityDescription(
+    key=LAST_MESSAGE_KEY,
+    name="Last Message Received",
+    device_class=SensorDeviceClass.TIMESTAMP,
+    entity_category=EntityCategory.DIAGNOSTIC,
+    icon="mdi:clock-check-outline",
 )
 
 async def async_setup_entry(
@@ -67,8 +76,21 @@ async def async_setup_entry(
     ]
 
     entities.append(InsnrgPumpSpeedStatusSensor(coordinator, PUMP_SPEED_STATUS_DESCRIPTION))
+    entities.append(InsnrgLastMessageSensor(coordinator, LAST_MESSAGE_DESCRIPTION))
 
     async_add_entities(entities + temp_entities, False)
+
+
+class InsnrgLastMessageSensor(InsnrgPoolEntity, SensorEntity):
+    """Latest live-record update for the selected app register system."""
+
+    def __init__(self, coordinator, description):
+        super().__init__(coordinator, None, description)
+        self._attr_unique_id = f"{DOMAIN}_LAST_MESSAGE_RECEIVED"
+
+    @property
+    def native_value(self):
+        return (self.coordinator.data or {}).get(LAST_MESSAGE_KEY)
 
 
 class InsnrgPumpSpeedStatusSensor(InsnrgPoolEntity, SensorEntity):

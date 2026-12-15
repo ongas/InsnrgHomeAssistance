@@ -1,10 +1,12 @@
 from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime, timezone
 
 import pytest
 import json
 from pathlib import Path
 
 from custom_components.insnrg.call_api import CMD_URL, LOGIN_URL, SYSTEM_VALUES_URL, InsnrgPool
+from custom_components.insnrg.const import LAST_MESSAGE_KEY
 
 
 def _response(status, payload):
@@ -12,6 +14,78 @@ def _response(status, payload):
     resp.status = status
     resp.json = AsyncMock(return_value=payload)
     return resp
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("devices", "selection", "expected_system"), [
+    ([{"serial": "first"}], None, "first"),
+    ([{"serial": "first"}, {"serial": "second"}], "second", "second"),
+])
+async def test_last_message_uses_selected_system_live_records(devices, selection, expected_system):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(200, {"data": [
+        {"deviceType": "chlorinator", "updatedAt": "2026-12-15T22:11:00Z"},
+        {"deviceType": "expansion", "updatedAt": "2026-12-16T09:31:31+11:00"},
+        {"updatedAt": "not a date"}, {"updatedAt": "2026-12-17T09:00:00"},
+        None,
+    ]}))
+    api = InsnrgPool(session, "user", "password", system_id=selection)
+    result = await api._get_last_message_received({
+        "devices": devices, "auth": {"idToken": "token123"},
+    })
+    assert result == datetime(2026, 12, 15, 22, 31, 31, tzinfo=timezone.utc)
+    session.post.assert_awaited_once_with(
+        SYSTEM_VALUES_URL,
+        headers={"Authorization": "Bearer token123"},
+        json={"systemId": expected_system, "index": "getSystemValuesBySystemIdByIsLive",
+              "isLive": 1, "operator": "eq"},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("devices", "selection"), [
+    ([], None),
+    ([{"serial": "first"}, {"serial": "second"}], None),
+    ([{"serial": "first"}], "missing"),
+    ([{"serial": "first"}, {"serial": "first"}], "first"),
+])
+async def test_last_message_does_not_guess_system(devices, selection):
+    session = MagicMock()
+    session.post = AsyncMock()
+    api = InsnrgPool(session, "user", "password", system_id=selection)
+    assert await api._get_last_message_received({"devices": devices}) is None
+    session.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "payload"), [
+    (500, {}), (200, {}), (200, {"data": None}),
+    (200, {"data": []}), (200, {"data": [{"updatedAt": "bad"}]}),
+    (200, {"status": 0, "data": [{"updatedAt": "2026-12-16T09:00:00Z"}]}),
+])
+async def test_last_message_failure_returns_none(status, payload):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=_response(status, payload))
+    api = InsnrgPool(session, "user", "password")
+    assert await api._get_last_message_received({
+        "devices": [{"serial": "one"}], "auth": {"idToken": "token"},
+    }) is None
+
+
+@pytest.mark.asyncio
+async def test_last_message_query_does_not_break_existing_data_on_failure():
+    from aiohttp import ClientError
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=[
+        _response(200, {"auth": {"idToken": "token"}, "user": {"userId": "user"},
+                        "devices": [{"serial": "one"}]}),
+        _response(200, [{"name": "Timer", "deviceId": "TIMER",
+                         "type": ["SWITCH"], "properties": []}]),
+        ClientError("network error"),
+    ])
+    data = await InsnrgPool(session, "user", "password").get_insnrg_pool_data()
+    assert data[LAST_MESSAGE_KEY] is None
+    assert data["TIMER"]["name"] == "Timer"
 
 
 @pytest.mark.asyncio
@@ -196,6 +270,7 @@ async def test_vf_contact_status_comes_from_app_register(value, expected):
     session = MagicMock()
     session.post = AsyncMock(side_effect=[
         _response(200, login), _response(200, getall), _response(200, registers),
+        _response(200, {"data": []}),
     ])
 
     data = await InsnrgPool(session, "user", "password").get_insnrg_pool_data()
@@ -345,6 +420,7 @@ async def test_refresh_attaches_app_target_to_spa_data():
     session = MagicMock()
     session.post = AsyncMock(side_effect=[
         _response(200, login), _response(200, getall), _response(200, registers),
+        _response(200, {"data": []}),
     ])
     data = await InsnrgPool(session, "user", "password").get_insnrg_pool_data()
     assert data["SPA_CONTROL"]["appSpaSetTemperature"] == 34.5
@@ -372,12 +448,13 @@ async def test_refresh_attaches_distinct_pool_and_spa_targets():
         _response(200, {"data": [
             {"deviceType": "chlorinator", "modbusReg": 65049, "modbusVal": [69]},
         ]}),
+        _response(200, {"data": []}),
     ])
     data = await InsnrgPool(session, "user", "password", system_id="two").get_insnrg_pool_data()
     assert data["POOL_CONTROL"]["appPoolSetTemperature"] == 30.5
     assert data["SPA_CONTROL"]["appSpaSetTemperature"] == 34.5
-    assert [call.kwargs["json"]["systemId"] for call in session.post.await_args_list[2:]] == ["two", "two"]
-    assert [call.kwargs["json"]["fromReg"] for call in session.post.await_args_list[2:]] == [65048, 65049]
+    assert [call.kwargs["json"]["systemId"] for call in session.post.await_args_list[2:]] == ["two", "two", "two"]
+    assert [call.kwargs["json"]["fromReg"] for call in session.post.await_args_list[2:4]] == [65048, 65049]
 
 
 @pytest.mark.asyncio
@@ -401,6 +478,7 @@ async def test_refresh_attaches_app_target_to_pool_data():
     session = MagicMock()
     session.post = AsyncMock(side_effect=[
         _response(200, login), _response(200, getall), _response(200, registers),
+        _response(200, {"data": []}),
     ])
 
     data = await InsnrgPool(session, "user", "password").get_insnrg_pool_data()

@@ -1,7 +1,8 @@
 import asyncio
+from datetime import datetime, timezone
 from aiohttp import ClientError, ClientSession
 from .exceptions import InsnrgPoolError
-from .const import SYSTEMS_KEY, TEMPERATURE_TARGETS
+from .const import LAST_MESSAGE_KEY, SYSTEMS_KEY, TEMPERATURE_TARGETS
 import logging
 
 _LOGGER = logging.getLogger(__name__)
@@ -158,6 +159,7 @@ class InsnrgPool:
                     and device["serial"]
                 ] if isinstance(devices, list) else []
                 result_dict["_account_system_count"] = len(devices) if isinstance(devices, list) else None
+                result_dict[LAST_MESSAGE_KEY] = await self._get_last_message_received(data)
                 results = result_dict
                 _LOGGER.debug(f"Parsed result_dict: {results}")
             else:
@@ -165,6 +167,45 @@ class InsnrgPool:
         else:
             raise InsnrgPoolError(resp.status, "Login failed.")
         return results
+
+    async def _get_last_message_received(self, login_data):
+        """Use the app's latest live-record update for the selected system."""
+        system_id = self._selected_system_id(login_data)
+        if system_id is None:
+            return None
+        try:
+            async with asyncio.timeout(10):
+                response = await self._session.post(
+                    SYSTEM_VALUES_URL,
+                    headers={"Authorization": f"Bearer {login_data['auth']['idToken']}"},
+                    json={
+                        "systemId": system_id,
+                        "index": "getSystemValuesBySystemIdByIsLive",
+                        "isLive": 1,
+                        "operator": "eq",
+                    },
+                )
+                if response.status != 200:
+                    return None
+                payload = await response.json(content_type=None)
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+                return None
+            if "status" in payload and payload["status"] != 1:
+                return None
+            timestamps = []
+            for item in payload["data"]:
+                if not isinstance(item, dict) or not isinstance(item.get("updatedAt"), str):
+                    continue
+                try:
+                    timestamp = datetime.fromisoformat(item["updatedAt"].replace("Z", "+00:00"))
+                    if timestamp.utcoffset() is not None:
+                        timestamps.append(timestamp.astimezone(timezone.utc))
+                except (ValueError, OverflowError):
+                    continue
+            return max(timestamps, default=None)
+        except (ClientError, KeyError, TypeError, ValueError, OSError, TimeoutError):
+            _LOGGER.debug("Unable to read last Insnrg message time", exc_info=True)
+            return None
 
     async def _get_temperature_setpoint(self, login_data, register):
         """Read a half-degree target from the selected system's chlorinator."""

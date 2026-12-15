@@ -53,8 +53,9 @@ def absent_pump_entity(pump_context):
     assert entity.available is False
     assert entity.current_option is None
     assert entity.options == []
-    assert len(pump_context["sensors"]) == 1
-    assert pump_context["sensors"][0].native_value == "Insnrg is not currently reporting pump-speed data"
+    sensors = [sensor for sensor in pump_context["sensors"] if sensor.entity_description.key == "PUMP_SPEED_STATUS"]
+    assert len(sensors) == 1
+    assert sensors[0].native_value == "Insnrg is not currently reporting pump-speed data"
 
 
 @when(parsers.parse('discovery reports pump speed presets "{presets}" and current value "{current}"'))
@@ -86,8 +87,9 @@ def one_late_pump_select(pump_context):
 
 @then("pump speed status reports available data")
 def status_available(pump_context):
-    assert len(pump_context["sensors"]) == 1
-    assert pump_context["sensors"][0].native_value == "Pump speed data available"
+    sensors = [sensor for sensor in pump_context["sensors"] if sensor.entity_description.key == "PUMP_SPEED_STATUS"]
+    assert len(sensors) == 1
+    assert sensors[0].native_value == "Pump speed data available"
 
 
 @when("the coordinator refresh fails")

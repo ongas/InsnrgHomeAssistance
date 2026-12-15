@@ -50,8 +50,14 @@ compressor operation or power. It is unknown if the register cannot be read
 or no system can be identified unambiguously. It is refreshed with the
 integration's regular polling, so it is not instantaneous.
 
+The diagnostic **Last Message Received** timestamp matches the service screen
+in the Insnrg app: it is the newest cloud `updatedAt` among the selected
+system's live records. It is not the time Home Assistant polled, and does not
+guarantee that every individual record is current. It is refreshed during
+normal polling and is unknown if the system or timestamp cannot be verified.
+
 The **App Register System** selector chooses the account system used for the
-pool and spa target and Vi VF contact status register readings. The selection persists
+pool and spa target, Vi VF contact status and last-message readings. The selection persists
 across restarts. A single system is selected automatically; for multiple systems
 choose the serial shown in the Insnrg app. The Home Assistant selection and
 Insnrg's account-side selection are separate: changing either one does not

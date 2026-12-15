@@ -164,7 +164,7 @@ async def test_sensor_setup_creates_pool_temp_and_ph_sensor(hass):
     await sensor.async_setup_entry(hass, entry, add_entities)
 
     entities = add_entities.call_args[0][0]
-    assert len(entities) == 3
+    assert len(entities) == 4
     status = next(entity for entity in entities if entity.entity_description.key == "PUMP_SPEED_STATUS")
     assert status.unique_id == "insnrg_PUMP_SPEED_STATUS"
 
