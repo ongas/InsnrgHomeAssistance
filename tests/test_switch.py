@@ -44,11 +44,13 @@ async def test_async_setup_entry(hass: HomeAssistant, mock_coordinator, mock_con
 
     assert async_add_entities.call_count == 1
     entities = async_add_entities.call_args[0][0]
-    assert len(entities) == 1
-    assert any(isinstance(e, InsnrgPoolSwitch) for e in entities)
+    assert len(entities) == 2
+    assert all(isinstance(e, InsnrgPoolSwitch) for e in entities)
     # Check that we have the expected entity names (order doesn't matter)
     entity_names = {e.name for e in entities}
-    assert entity_names == {"InsnrgPool Heater Switch"}
+    assert entity_names == {"InsnrgPool Heater Switch", "InsnrgPool Spa Switch"}
+    spa = next(e for e in entities if e.entity_description.key == "SPA")
+    assert spa.unique_id == "insnrg_SPA"
 
 
 @patch("custom_components.insnrg.switch.PollingMixin._async_poll_for_state_change", new_callable=AsyncMock)

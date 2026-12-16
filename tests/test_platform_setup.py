@@ -215,3 +215,50 @@ async def test_switch_setup_creates_proxy_for_select_backed_devices(hass):
 
     entities = add_entities.call_args[0][0]
     assert len(entities) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status,expected", [("ON", True), ("OFF", False), ("", None)])
+async def test_spa_switch_and_select_coexist(hass, status, expected):
+    """SPA uses a native switch while its existing selector remains available."""
+    from custom_components.insnrg import select, switch
+
+    entry = _entry()
+    coordinator = MagicMock()
+    coordinator.data = {
+        "SPA": {"name": "Spa Mode", "deviceId": "SPA", "switchStatus": status},
+        "MODE": {"name": "Filter", "deviceId": "MODE", "switchStatus": "OFF"},
+    }
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    add_switches, add_selects = MagicMock(), MagicMock()
+    await switch.async_setup_entry(hass, entry, add_switches)
+    with patch("custom_components.insnrg.select.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        await select.async_setup_entry(hass, entry, add_selects)
+
+    switches = add_switches.call_args[0][0]
+    assert len(switches) == 1
+    spa = switches[0]
+    assert type(spa) is switch.InsnrgPoolSwitch
+    assert spa.unique_id == "insnrg_SPA"
+    assert spa.is_on is expected
+    selector = next(e for e in add_selects.call_args[0][0] if e.entity_description.key == "SPA")
+    assert selector.unique_id == "insnrg_SPA"
+    assert selector.options == ["ON", "OFF"]
+    assert selector.current_option == (status or None)
+
+    coordinator.data["SPA"]["switchStatus"] = "OFF" if status == "ON" else "ON"
+    spa._update_is_on_from_coordinator()
+    assert spa.is_on == (selector.current_option == "ON")
+
+
+@pytest.mark.asyncio
+async def test_no_spa_switch_when_not_reported(hass):
+    from custom_components.insnrg import switch
+
+    entry = _entry()
+    coordinator = MagicMock()
+    coordinator.data = {"MODE": {"name": "Filter", "switchStatus": "OFF"}}
+    hass.data[DOMAIN] = {entry.entry_id: coordinator}
+    add_entities = MagicMock()
+    await switch.async_setup_entry(hass, entry, add_entities)
+    assert add_entities.call_args[0][0] == []

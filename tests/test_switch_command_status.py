@@ -31,6 +31,7 @@ def make_switch(switch_class, device_id, initial):
 
 @pytest.mark.parametrize("switch_class,device_id", [
     (InsnrgPoolSwitch, "OUTLET_A"),
+    (InsnrgPoolSwitch, "SPA"),
     (InsnrgPoolSelectProxySwitch, "VALVE_2"),
 ])
 @pytest.mark.parametrize("initial,target", [("OFF", "ON"), ("ON", "OFF")])
@@ -65,6 +66,9 @@ async def test_status_while_awaiting_confirmation(switch_class, device_id, initi
         "confirmed" if confirmed else "unconfirmed"
     )
     assert switch.is_on == ((target if confirmed else initial) == "ON")
+    if device_id == "SPA":
+        switch.coordinator.insnrg_pool.turn_the_switch.assert_awaited_once_with(target, "SPA")
+        switch.hass.services.async_call.assert_not_awaited()
 
 
 @pytest.mark.parametrize("switch_class,device_id", [
@@ -159,6 +163,7 @@ async def test_failed_refresh_cannot_confirm_stale_state(switch_class, device_id
 
 @pytest.mark.parametrize("switch_class,device_id", [
     (InsnrgPoolSwitch, "OUTLET_D"),
+    (InsnrgPoolSwitch, "SPA"),
     (InsnrgPoolSelectProxySwitch, "VALVE_1"),
 ])
 async def test_failed_request_is_unconfirmed(switch_class, device_id):

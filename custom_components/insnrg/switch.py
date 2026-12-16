@@ -140,7 +140,9 @@ async def async_setup_entry(
                 )
                 continue
 
-            if _device_is_select_backed(device_id, device_data):
+            # SPA is a binary control even though its legacy select remains
+            # available for compatibility. Control it directly, not via select.
+            if device_id != "SPA" and _device_is_select_backed(device_id, device_data):
                 _LOGGER.debug(
                     "Skipping switch entity for %s (%s): mode-capable device is select-backed",
                     device_id,
@@ -148,7 +150,7 @@ async def async_setup_entry(
                 )
                 continue
 
-            if not _device_has_switch_state(device_data):
+            if device_id != "SPA" and not _device_has_switch_state(device_data):
                 continue
 
             description = SwitchEntityDescription(

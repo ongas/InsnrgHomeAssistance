@@ -43,6 +43,12 @@ When the API reports a chlorinator control during integration setup, a
 chlorinator selector exposes the options reported by the controller. If the
 control later disappears from API responses, the selector is unavailable.
 
+When the API reports SPA during setup, the integration exposes a native SPA
+switch that sends commands directly to Insnrg. The existing SPA selector remains
+available for compatibility; both represent the same control and update from
+reported coordinator data. An older SPA switch registry entry may need to be
+enabled if it was previously disabled.
+
 The Vi VF contact also has a separate **VF Contact - Heat Pump Status**
 binary sensor. Unlike the mode select and its proxy switch, this attempts to
 read the controller status register used by the Insnrg app; it does not measure
