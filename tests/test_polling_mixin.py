@@ -47,3 +47,19 @@ async def test_polling_mixin_timeout_returns_false_and_cleans_up_icon():
     assert animation_task.cancel_called is True
     assert entity._attr_icon == "mdi:orig"
     entity.coordinator.async_request_refresh.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_polling_exception_keeps_original_error_and_cleans_up_icon():
+    mixin = PollingMixin()
+    entity = MagicMock()
+    entity.hass.loop.time.return_value = 0
+    entity.coordinator.async_request_refresh = AsyncMock(side_effect=RuntimeError("refresh failed"))
+    animation_task = _DoneTask()
+
+    with pytest.raises(RuntimeError, match="refresh failed"):
+        await mixin._async_poll_for_state_change(
+            entity, "mdi:orig", "ON", lambda: "OFF", "switchStatus", animation_task
+        )
+    assert animation_task.cancel_called
+    assert entity._attr_icon == "mdi:orig"

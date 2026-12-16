@@ -43,12 +43,12 @@ class PollingMixin:
         entity_type: str,
         animation_task=None,
     ):
+        success = False
         try:
             polling_timeout = 300  # seconds (5 minutes)
             polling_interval = 5  # seconds
             start_time = entity.hass.loop.time()
 
-            success = False
             while entity.hass.loop.time() - start_time < polling_timeout:
                 await entity.coordinator.async_request_refresh()
                 current_value = current_value_getter()

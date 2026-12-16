@@ -56,6 +56,15 @@ system's live records. It is not the time Home Assistant polled, and does not
 guarantee that every individual record is current. It is refreshed during
 normal polling and is unknown if the system or timestamp cannot be verified.
 
+Insnrg switches expose a `command_status` attribute: `idle`, `pending`,
+`confirmed`, or `unconfirmed`. This tracks commands sent through that switch;
+it does not change the switch's on/off state or track commands sent through
+other entities. A dashboard can use the attribute to display pending or
+unconfirmed feedback. A later successful refresh can confirm an earlier
+unconfirmed request when it reports the requested state. Confirmation means the
+integration observed that state, not that it independently measured the
+equipment's physical operation or proved which command caused it.
+
 The **App Register System** selector chooses the account system used for the
 pool and spa target, Vi VF contact status and last-message readings. The selection persists
 across restarts. A single system is selected automatically; for multiple systems
