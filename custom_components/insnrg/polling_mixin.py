@@ -1,6 +1,9 @@
 import asyncio
 import logging
 
+from aiohttp import ClientError
+from homeassistant.helpers.update_coordinator import UpdateFailed
+
 _LOGGER = logging.getLogger(__name__)
 
 CLOCK_ICONS = [
@@ -50,12 +53,26 @@ class PollingMixin:
             start_time = entity.hass.loop.time()
 
             while entity.hass.loop.time() - start_time < polling_timeout:
-                await entity.coordinator.async_request_refresh()
-                current_value = current_value_getter()
+                try:
+                    await entity.coordinator.async_request_refresh()
+                except (ClientError, TimeoutError, UpdateFailed) as error:
+                    _LOGGER.debug(
+                        "Feedback refresh failed for %s (%s)",
+                        entity.entity_id,
+                        type(error).__name__,
+                    )
+                    current_value = None
+                else:
+                    # A failed coordinator refresh leaves old data in place.
+                    # It must not be mistaken for confirmation of a command.
+                    current_value = (
+                        current_value_getter()
+                        if entity.coordinator.last_update_success else None
+                    )
                 _LOGGER.debug(
                     f"Polling {entity.entity_id}. Current {entity_type}: {current_value}, Target: {target_value}"
                 )
-                if current_value == target_value:
+                if current_value is not None and current_value == target_value:
                     _LOGGER.debug(
                         f"{entity.entity_id} successfully set to {target_value} and state confirmed."
                     )
