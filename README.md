@@ -2,7 +2,7 @@
 
 Maintainers: see [RELEASING.md](RELEASING.md) for this fork's release policy and checklist.
 
-![GitHub Release](https://img.shields.io/github/release/jaringuyen/InsnrgHomeAssistance.svg?style=plastic) ![GitHub issues](https://img.shields.io/github/issues/jaringuyen/InsnrgHomeAssistance.svg?style=plastic) ![GitHub Stars](https://img.shields.io/github/stars/jaringuyen/InsnrgHomeAssistance.svg?style=plastic) ![GitHub Last Commit](https://img.shields.io/github/last-commit/jaringuyen/InsnrgHomeAssistance.svg?style=plastic) ![Documentation](https://img.shields.io/badge/docs-excellent-brightgreen.svg?style=plastic) ![HACS Status](https://img.shields.io/badge/HACS-Default-blue.svg?style=plastic) ![Home Assistant](https://img.shields.io/badge/Home%20Assistant-%3E%3D%202024.10.1-brightgreen.svg?style=plastic)
+![GitHub Release](https://img.shields.io/github/release/ongas/InsnrgHomeAssistance.svg?style=plastic) ![GitHub issues](https://img.shields.io/github/issues/ongas/InsnrgHomeAssistance.svg?style=plastic) ![GitHub Stars](https://img.shields.io/github/stars/ongas/InsnrgHomeAssistance.svg?style=plastic) ![GitHub Last Commit](https://img.shields.io/github/last-commit/ongas/InsnrgHomeAssistance.svg?style=plastic)
 
 <p align="center">
   <img src="https://github.com/user-attachments/assets/8e05446e-bc14-4a21-9f6d-8e9f9defd630" alt="Image">
@@ -12,29 +12,47 @@ Maintainers: see [RELEASING.md](RELEASING.md) for this fork's release policy and
  <img src="https://github.com/user-attachments/assets/4b954930-9611-4408-a047-09a35a6e01cc" alt="Image">
 </p>
 
-The Insnrg custom integration sets up 38 sensors:
+Connect Home Assistant to the Insnrg cloud to monitor and control supported
+pool and spa equipment. An internet connection, an Insnrg account and
+third-party API access are required.
 
-- **SPA**
-- **Filter Mode**
-- **All Auto**
-- **Set Spa Temperature**
-- **Set Pool Temperature**
-- **Current pH**
-- **Set Point pH**
-- **Current ORP**
-- **Set Point ORP**
-- **pH Connected**
-- **ORP Connected**
-- **Pool Current Temperature**
-- **Outlet data for each of the 3 Vi-Outlets and 4 Hub-Outlets**:
-  - Waterfall, Jet Pump, Lights, In Floor, Ozone, Blower
-- **Valve data for each of the 3 Vi-Valves and 4 Hub-Valves**
-  - Waterfall, Feature
-- **Timer data for each of the 4 timers**:
-  - Chlorinator
-  - Enabled
-- **VF Contact data for each of the 1 Vi-VF Contact and 3 Hub-VF Contacts**:
-  - Heat Pump, Gas
+## Features and entities
+
+The entities and options available depend on the equipment and data reported
+by Insnrg. They include:
+
+- **Temperature:** pool temperature sensor, pool and spa climate controls, and
+  separate Pool Heater Target and Spa Heater Target number controls when the
+  corresponding controls are reported. Target numbers read the selected app
+  system's registers and report an error if a change cannot be confirmed.
+- **Water chemistry:** current pH and ORP sensors and pH and ORP setpoint
+  controls. Compatible reported binary controls, including pH and ORP
+  connection controls where provided, can also appear as switches.
+- **Modes and equipment:** SPA, filter mode, all-auto and compatible binary
+  controls, plus selectors for timers, outlets, valves, light mode, chlorinator
+  and VF contacts when reported. Supported select-backed controls include:
+  - Three Vi outlets and four hub outlets.
+  - Three Vi valves and four hub valves.
+  - Four timers, including enabled and chlorinator controls.
+  - One Vi VF contact and three hub VF contacts.
+
+  Switches are also provided for compatible binary controls; the first two Vi
+  valves and the Vi VF contact have select-backed proxy switches. Available
+  modes depend on the control. Filter mode reports TIMER when its timer is
+  active.
+- **Pump speed:** a selector for the presets reported by Insnrg and a separate
+  Pump Speed Status sensor explaining whether speed data is available. The
+  selector can become available if speed data appears after setup; the status
+  sensor does not indicate whether the pump is physically running.
+- **Diagnostics:** controller-reported Vi VF contact status and a Last Message
+  Received timestamp, described below.
+
+Names, entity counts and available capabilities vary by installation; an
+outlet, valve or contact's physical purpose is determined by its configuration.
+For example, outlets can be configured for lights, pumps or water features,
+and VF contacts can be configured for heating equipment.
+
+### Readings and controls
 
 Current pH and ORP readings are numeric measurements. Missing or invalid
 readings are shown as unknown; ORP is reported in millivolts.
@@ -78,10 +96,11 @@ integration observed that state, not that it independently measured the
 equipment's physical operation or proved which command caused it.
 
 After a successful control request, the integration checks reported feedback
-approximately every five seconds for up to five minutes. A failed cloud read
-does not confirm an old value, and transient read failures can be checked again
-within that window. These feedback checks do not resend the equipment command.
-Other Home Assistant updates can share or affect coordinator refresh timing.
+approximately every five seconds for up to five minutes per confirmation stage.
+Some proxy switches can go through two stages. A failed cloud read does not
+confirm an old value, and transient read failures can be checked again within
+that window. These feedback checks do not resend the equipment command. Other
+Home Assistant updates can share or affect coordinator refresh timing.
 
 The **App Register System** selector chooses the account system used for the
 pool and spa target, Vi VF contact status and last-message readings. The selection persists
@@ -139,7 +158,7 @@ This guide will walk you through the steps to install and set up the Insnrg cust
 
 - In the **"Add Custom Repository URL"** field, paste the following URL:
   ```
-  https://github.com/jaringuyen/InsnrgHomeAssistance
+  https://github.com/ongas/InsnrgHomeAssistance
   ```
 - Under **"Category"**, select **"Integration"**.
 - Click on **"Add"**.
@@ -170,9 +189,9 @@ This guide will walk you through the steps to install and set up the Insnrg cust
 
 #### **8. Verify Installation**
 
-- After successful setup, the sensors for your chlorinator will be created.
+- After successful setup, the available entities will be created.
 - You can view them under **"Settings" > "Devices & Services"**.
-- Add the desired sensors to your dashboard to display the data.
+- Add the desired entities to your dashboard to display readings or controls.
 
 ## **Notes**
 
