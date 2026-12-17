@@ -24,7 +24,9 @@ by Insnrg. They include:
 - **Temperature:** pool temperature sensor, pool and spa climate controls, and
   separate Pool Heater Target and Spa Heater Target number controls when the
   corresponding controls are reported. Target numbers read the selected app
-  system's registers and report an error if a change cannot be confirmed.
+  system's registers and report an error if a change cannot be confirmed. Their
+  `command_status` and `requested_value` attributes expose progress without
+  presenting an unconfirmed request as a reported setpoint.
 - **Water chemistry:** current pH and ORP sensors and pH and ORP setpoint
   controls. Compatible reported binary controls, including pH and ORP
   connection controls where provided, can also appear as switches.
@@ -94,6 +96,13 @@ unconfirmed feedback. A later successful refresh can confirm an earlier
 unconfirmed request when it reports the requested state. Confirmation means the
 integration observed that state, not that it independently measured the
 equipment's physical operation or proved which command caused it.
+
+Pool and spa target numbers expose the same command status values and a
+`requested_value` for the latest request. Their entity state remains the last
+reported setpoint. When requests overlap, the latest request supersedes older
+confirmation waits; already-sent commands cannot be recalled. A queued request
+that has been superseded is not sent. A later successful read can confirm the
+latest unconfirmed request for the same selected system.
 
 After a successful control request, the integration checks reported feedback
 approximately every five seconds for up to five minutes per confirmation stage.

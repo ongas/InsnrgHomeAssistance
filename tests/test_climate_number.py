@@ -1,3 +1,4 @@
+import asyncio
 import importlib.util
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -460,4 +461,198 @@ async def test_spa_target_unknown_never_sends_command(hass):
     assert entity.native_value is None
     with pytest.raises(HomeAssistantError, match="spa target is unavailable"):
         await entity.async_set_native_value(35)
+    entity.insnrg_pool.set_thermostat_temp.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "field", "original", "first", "latest"),
+    [
+        ("POOL_CONTROL", "appPoolSetTemperature", 32, 25.5, 32),
+        ("SPA_CONTROL", "appSpaSetTemperature", 38, 35, 37),
+    ],
+)
+async def test_latest_temperature_request_supersedes_an_older_one(
+    hass, key, field, original, first, latest
+):
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator._system_revision = 1
+    coordinator.data = {
+        key: {
+            "deviceId": key,
+            field: original,
+            "thermostatStatus": {"valueMin": 10, "valueMax": 40},
+        }
+    }
+    with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolTemperatureNumber(
+            coordinator, hass, _entry(), NumberEntityDescription(key=key)
+        )
+    entity.async_write_ha_state = MagicMock()
+    first_poll_started = asyncio.Event()
+    finish_first_poll = asyncio.Event()
+
+    async def poll(_entity, _icon, target, _getter, **kwargs):
+        if target == first:
+            first_poll_started.set()
+            await finish_first_poll.wait()
+            assert kwargs["is_superseded"]()
+            return False
+        assert not kwargs["is_superseded"]()
+        coordinator.data[key][field] = target
+        return True
+
+    entity.insnrg_pool.set_thermostat_temp = AsyncMock(return_value=True)
+    entity._async_poll_for_state_change = AsyncMock(side_effect=poll)
+    with patch.object(entity, "_async_animate_icon", new=AsyncMock()):
+        old = asyncio.create_task(entity.async_set_native_value(first))
+        await first_poll_started.wait()
+        assert entity.native_value == original
+        assert entity.extra_state_attributes == {
+            "command_status": "pending", "requested_value": first
+        }
+        await entity.async_set_native_value(latest)
+        assert entity.extra_state_attributes == {
+            "command_status": "confirmed", "requested_value": latest
+        }
+        finish_first_poll.set()
+        await old
+
+    assert entity.native_value == latest
+    assert entity.extra_state_attributes["command_status"] == "confirmed"
+    assert [call.args[0] for call in entity.insnrg_pool.set_thermostat_temp.await_args_list] == [first, latest]
+
+
+@pytest.mark.asyncio
+async def test_temperature_failure_keeps_confirmed_value_and_reports_unconfirmed(hass):
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.data = {
+        "POOL_CONTROL": {
+            "deviceId": "POOL_CONTROL",
+            "appPoolSetTemperature": 28,
+            "thermostatStatus": {"valueMin": 10, "valueMax": 40},
+        }
+    }
+    with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolTemperatureNumber(
+            coordinator, hass, _entry(), NumberEntityDescription(key="POOL_CONTROL")
+        )
+    entity.async_write_ha_state = MagicMock()
+    entity.insnrg_pool.set_thermostat_temp = AsyncMock(return_value=False)
+    with patch.object(entity, "_async_animate_icon", new=AsyncMock()):
+        with pytest.raises(HomeAssistantError, match="command failed"):
+            await entity.async_set_native_value(29)
+    assert entity.native_value == 28
+    assert entity.extra_state_attributes == {
+        "command_status": "unconfirmed", "requested_value": 29
+    }
+
+
+@pytest.mark.asyncio
+async def test_temperature_writes_remain_ordered_and_skip_superseded_queued_value(hass):
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator.data = {
+        "SPA_CONTROL": {
+            "deviceId": "another-device",
+            "appSpaSetTemperature": 36,
+            "thermostatStatus": {"valueMin": 15, "valueMax": 39},
+        }
+    }
+    with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolTemperatureNumber(
+            coordinator, hass, _entry(), NumberEntityDescription(key="SPA_CONTROL")
+        )
+    entity.async_write_ha_state = MagicMock()
+    send_started = asyncio.Event()
+    release_send = asyncio.Event()
+
+    async def send(value, _device):
+        if value == 35:
+            send_started.set()
+            await release_send.wait()
+        return True
+
+    async def confirm(_entity, _icon, value, _getter, **_kwargs):
+        coordinator.data["SPA_CONTROL"]["appSpaSetTemperature"] = value
+        return True
+
+    entity.insnrg_pool.set_thermostat_temp = AsyncMock(side_effect=send)
+    entity._async_poll_for_state_change = AsyncMock(side_effect=confirm)
+    with patch.object(entity, "_async_animate_icon", new=AsyncMock()):
+        first = asyncio.create_task(entity.async_set_native_value(35))
+        await send_started.wait()
+        middle = asyncio.create_task(entity.async_set_native_value(37))
+        await asyncio.sleep(0)
+        latest = asyncio.create_task(entity.async_set_native_value(36))
+        await asyncio.sleep(0)
+        release_send.set()
+        await asyncio.gather(first, middle, latest)
+
+    assert [call.args for call in entity.insnrg_pool.set_thermostat_temp.await_args_list] == [
+        (35, "another-device"), (36, "another-device")
+    ]
+    assert entity.extra_state_attributes == {
+        "command_status": "confirmed", "requested_value": 36
+    }
+
+
+def test_late_confirmation_requires_same_system_and_successful_read(hass):
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator._system_revision = 1
+    coordinator.data = {
+        "POOL_CONTROL": {
+            "deviceId": "pool-device",
+            "appPoolSetTemperature": 29,
+            "thermostatStatus": {"valueMin": 10, "valueMax": 40},
+        }
+    }
+    with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolTemperatureNumber(
+            coordinator, hass, _entry(), NumberEntityDescription(key="POOL_CONTROL")
+        )
+    entity.async_write_ha_state = MagicMock()
+    entity._command_revision = 1
+    entity._attr_extra_state_attributes = {"command_status": "unconfirmed", "requested_value": 29}
+    coordinator._system_revision = 2
+    entity._handle_coordinator_update()
+    assert entity.extra_state_attributes["command_status"] == "unconfirmed"
+    coordinator._system_revision = 1
+    coordinator.last_update_success = False
+    entity._handle_coordinator_update()
+    assert entity.extra_state_attributes["command_status"] == "unconfirmed"
+    coordinator.last_update_success = True
+    entity._handle_coordinator_update()
+    assert entity.extra_state_attributes["command_status"] == "confirmed"
+
+
+@pytest.mark.asyncio
+async def test_queued_temperature_does_not_send_after_system_selection_changes(hass):
+    coordinator = MagicMock()
+    coordinator.last_update_success = True
+    coordinator._system_revision = 1
+    coordinator.data = {
+        "POOL_CONTROL": {
+            "deviceId": "system-one-device",
+            "appPoolSetTemperature": 28,
+            "thermostatStatus": {"valueMin": 10, "valueMax": 40},
+        }
+    }
+    with patch("custom_components.insnrg.number.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolTemperatureNumber(
+            coordinator, hass, _entry(), NumberEntityDescription(key="POOL_CONTROL")
+        )
+    entity.async_write_ha_state = MagicMock()
+    entity.insnrg_pool.set_thermostat_temp = AsyncMock(return_value=True)
+    await entity._command_send_lock.acquire()
+    with patch.object(entity, "_async_animate_icon", new=AsyncMock()):
+        command = asyncio.create_task(entity.async_set_native_value(29))
+        await asyncio.sleep(0)
+        coordinator._system_revision = 2
+        entity._command_send_lock.release()
+        with pytest.raises(HomeAssistantError, match="changed before sending"):
+            await command
     entity.insnrg_pool.set_thermostat_temp.assert_not_awaited()

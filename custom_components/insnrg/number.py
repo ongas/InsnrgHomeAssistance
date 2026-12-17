@@ -74,6 +74,13 @@ class InsnrgTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
         self.hass = hass
         self._target_field = TEMPERATURE_TARGETS[description.key]["field"]
         self._target_name = TEMPERATURE_TARGETS[description.key]["name"].lower()
+        self._command_sequence = 0
+        self._command_pending = False
+        self._command_send_lock = asyncio.Lock()
+        self._command_animation = None
+        self._command_original_icon = getattr(self, "_attr_icon", None)
+        self._command_revision = None
+        self._attr_extra_state_attributes = {"command_status": "idle"}
 
     @property
     def native_min_value(self):
@@ -88,13 +95,35 @@ class InsnrgTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
         data = (self.coordinator.data or {}).get(self.entity_description.key, {})
         return data.get(self._target_field)
 
+    def _handle_coordinator_update(self):
+        """Recognize a late readback without changing the reported value."""
+        attrs = self._attr_extra_state_attributes
+        if (
+            attrs.get("command_status") == "unconfirmed"
+            and self.coordinator.last_update_success
+            and self.coordinator._system_revision == self._command_revision
+            and self.native_value == attrs.get("requested_value")
+        ):
+            self._attr_extra_state_attributes = {**attrs, "command_status": "confirmed"}
+        super()._handle_coordinator_update()
+
     async def async_set_native_value(self, value: float) -> None:
         """Send the upstream command and confirm the selected system's readback."""
         if not self.coordinator.last_update_success or self.native_value is None:
             raise HomeAssistantError(f"The selected system's {self._target_name} target is unavailable.")
-        if value == self.native_value:
+        if value == self.native_value and not self._command_pending:
             return
+        device_id = self.coordinator.data[self.entity_description.key]["deviceId"]
+        self._command_sequence += 1
+        sequence = self._command_sequence
+        self._command_pending = True
+        self._attr_extra_state_attributes = {
+            "command_status": "pending",
+            "requested_value": value,
+        }
         revision = self.coordinator._system_revision
+        self._command_revision = revision
+        is_superseded = lambda: sequence != self._command_sequence
 
         def selected_system_value():
             if self.coordinator._system_revision != revision:
@@ -103,30 +132,53 @@ class InsnrgTemperatureNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):
                 )
             return self.native_value if self.coordinator.last_update_success else None
 
-        original_icon = getattr(self, "_attr_icon", None)
+        if self._command_animation:
+            self._command_animation.cancel()
+        original_icon = self._command_original_icon
         self._attr_icon = STARTER_ICON
         self.async_write_ha_state()
-        device_id = self.coordinator.data[self.entity_description.key]["deviceId"]
         animation_task = asyncio.create_task(self._async_animate_icon(self, original_icon))
+        self._command_animation = animation_task
+        confirmed = False
         try:
-            success = await self.insnrg_pool.set_thermostat_temp(value, device_id)
+            async with self._command_send_lock:
+                if is_superseded():
+                    return
+                if self.coordinator._system_revision != revision:
+                    raise HomeAssistantError(
+                        f"The register system changed before sending the {self._target_name} target."
+                    )
+                success = await self.insnrg_pool.set_thermostat_temp(value, device_id)
+            if is_superseded():
+                return
             if success:
                 confirmed = await self._async_poll_for_state_change(
                     self, original_icon, value, selected_system_value,
                     entity_type="target temperature", animation_task=animation_task,
+                    is_superseded=is_superseded,
                 )
-                if not confirmed:
+                if not confirmed and not is_superseded():
                     raise HomeAssistantError(
                         f"{self._target_name.title()} target change was not confirmed by the selected system."
                     )
             else:
                 _LOGGER.error("Failed to set the temperature for %s.", self.entity_id)
                 raise HomeAssistantError(f"{self._target_name.title()} target command failed.")
+        except Exception:
+            if not is_superseded():
+                raise
         finally:
             animation_task.cancel()
             await asyncio.gather(animation_task, return_exceptions=True)
-            self._attr_icon = original_icon
-            self.async_write_ha_state()
+            if not is_superseded():
+                self._command_pending = False
+                self._command_animation = None
+                self._attr_icon = original_icon
+                self._attr_extra_state_attributes = {
+                    "command_status": "confirmed" if confirmed else "unconfirmed",
+                    "requested_value": value,
+                }
+                self.async_write_ha_state()
 
 
 class InsnrgPoolNumber(InsnrgPoolEntity, NumberEntity, PollingMixin):

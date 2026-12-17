@@ -45,6 +45,7 @@ class PollingMixin:
         current_value_getter,
         entity_type: str,
         animation_task=None,
+        is_superseded=None,
     ):
         success = False
         try:
@@ -53,6 +54,8 @@ class PollingMixin:
             start_time = entity.hass.loop.time()
 
             while entity.hass.loop.time() - start_time < polling_timeout:
+                if is_superseded and is_superseded():
+                    return False
                 try:
                     await entity.coordinator.async_request_refresh()
                 except (ClientError, TimeoutError, UpdateFailed) as error:
@@ -72,6 +75,8 @@ class PollingMixin:
                 _LOGGER.debug(
                     f"Polling {entity.entity_id}. Current {entity_type}: {current_value}, Target: {target_value}"
                 )
+                if is_superseded and is_superseded():
+                    return False
                 if current_value is not None and current_value == target_value:
                     _LOGGER.debug(
                         f"{entity.entity_id} successfully set to {target_value} and state confirmed."
@@ -96,12 +101,13 @@ class PollingMixin:
                     pass  # Expected when cancelling
 
             # Set final icon based on success or revert to original
-            if success:
+            if success and not (is_superseded and is_superseded()):
                 entity._attr_icon = SUCCESS_ICON
                 entity.async_write_ha_state()
                 await asyncio.sleep(0.5)  # Display success icon for 0.5 second
-                entity._attr_icon = original_icon_from_entity
-                entity.async_write_ha_state()
-            else:
+                if not (is_superseded and is_superseded()):
+                    entity._attr_icon = original_icon_from_entity
+                    entity.async_write_ha_state()
+            elif not (is_superseded and is_superseded()):
                 entity._attr_icon = original_icon_from_entity
                 entity.async_write_ha_state()
