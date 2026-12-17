@@ -1,9 +1,11 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import voluptuous as vol
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 
 from custom_components.insnrg.config_flow import InsnrgPoolConfigFlow
+from custom_components.insnrg.const import CONF_POLL_INTERVAL, CONF_SYSTEM_ID
 
 
 @pytest.mark.asyncio
@@ -56,3 +58,28 @@ async def test_config_flow_returns_invalid_auth_error():
 
     assert result["type"] == "form"
     assert result["errors"]["base"] == "invalid_auth"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("existing", [{}, {CONF_SYSTEM_ID: "system-a"}])
+async def test_options_flow_preserves_existing_options(existing):
+    entry = MagicMock(options=existing)
+    flow = InsnrgPoolConfigFlow.async_get_options_flow(entry)
+    form = await flow.async_step_init()
+    assert form["data_schema"]({}) == {CONF_POLL_INTERVAL: 5}
+    for interval in (0, 61):
+        with pytest.raises(vol.Invalid):
+            form["data_schema"]({CONF_POLL_INTERVAL: interval})
+    flow.async_create_entry = MagicMock(return_value={"type": "create_entry"})
+    await flow.async_step_init({CONF_POLL_INTERVAL: 3})
+    flow.async_create_entry.assert_called_once_with(
+        title="", data={**existing, CONF_POLL_INTERVAL: 3}
+    )
+
+
+@pytest.mark.asyncio
+async def test_options_form_defaults_to_saved_poll_interval():
+    entry = MagicMock(options={CONF_POLL_INTERVAL: 3, CONF_SYSTEM_ID: "system-b"})
+    flow = InsnrgPoolConfigFlow.async_get_options_flow(entry)
+    form = await flow.async_step_init()
+    assert form["data_schema"]({}) == {CONF_POLL_INTERVAL: 3}

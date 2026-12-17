@@ -16,7 +16,10 @@ from homeassistant.helpers.update_coordinator import (
     DataUpdateCoordinator,
     UpdateFailed,
 )
-from .const import ATTRIBUTION, CONF_SYSTEM_ID, DOMAIN, LAST_MESSAGE_KEY, TEMPERATURE_TARGETS
+from .const import (
+    ATTRIBUTION, CONF_POLL_INTERVAL, CONF_SYSTEM_ID, DEFAULT_POLL_INTERVAL,
+    DOMAIN, LAST_MESSAGE_KEY, TEMPERATURE_TARGETS,
+)
 
 PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR]
 _LOGGER = logging.getLogger(__name__)
@@ -33,6 +36,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         return False
     coordinator = InsnrgPoolDataUpdateCoordinator(hass, entry)
     await coordinator.async_config_entry_first_refresh()
+    entry.async_on_unload(entry.add_update_listener(coordinator.async_options_updated))
     hass.data.setdefault(DOMAIN, {})
     hass.data[DOMAIN][entry.entry_id] = coordinator
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -66,7 +70,16 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._system_revision = 0
         self._update_lock = asyncio.Lock()
-        super().__init__(hass, _LOGGER, name=DOMAIN, update_interval=timedelta(minutes=5))
+        super().__init__(
+            hass, _LOGGER, name=DOMAIN,
+            update_interval=timedelta(minutes=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)),
+        )
+
+    async def async_options_updated(self, hass, entry):
+        """Apply polling changes without reloading or changing equipment."""
+        self.update_interval = timedelta(
+            minutes=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
+        )
 
     @staticmethod
     def _clear_register_readings(data):

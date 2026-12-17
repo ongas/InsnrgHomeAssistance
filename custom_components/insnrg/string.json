@@ -15,6 +15,15 @@
       "already_configured": "[%key:common::config_flow::abort::already_configured_device%]"
     }
   },
+  "options": {
+    "step": {
+      "init": {
+        "data": {
+          "poll_interval_minutes": "Polling interval (minutes)"
+        }
+      }
+    }
+  },
   "entity": {
     "binary_sensor": {
       "ph_status": {

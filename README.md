@@ -62,6 +62,12 @@ system's live records. It is not the time Home Assistant polled, and does not
 guarantee that every individual record is current. It is refreshed during
 normal polling and is unknown if the system or timestamp cannot be verified.
 
+The integration's **Configure** options include a polling interval from 1 to
+60 minutes, defaulting to 5. This changes how often Home Assistant reads the
+cloud, not how often the equipment sends data. Shorter intervals increase API
+traffic; Insnrg's rate limits are not known. An already scheduled poll retains
+its previous timing; later polls use the new interval.
+
 Insnrg switches expose a `command_status` attribute: `idle`, `pending`,
 `confirmed`, or `unconfirmed`. This tracks commands sent through that switch;
 it does not change the switch's on/off state or track commands sent through

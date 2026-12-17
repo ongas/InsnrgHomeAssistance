@@ -1,4 +1,5 @@
 import asyncio
+from datetime import timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,13 +13,14 @@ from custom_components.insnrg import (
     async_unload_entry,
 )
 from custom_components.insnrg.exceptions import InsnrgPoolError
-from custom_components.insnrg.const import CONF_SYSTEM_ID, LAST_MESSAGE_KEY
+from custom_components.insnrg.const import CONF_POLL_INTERVAL, CONF_SYSTEM_ID, LAST_MESSAGE_KEY
 
 
 def _entry():
     entry = MagicMock()
     entry.entry_id = "entry-1"
     entry.data = {CONF_EMAIL: "user@example.com", CONF_PASSWORD: "secret"}
+    entry.options = {}
     return entry
 
 
@@ -148,3 +150,20 @@ async def test_inflight_old_system_results_are_cleared(hass):
     assert result["SPA_CONTROL"]["appSpaSetTemperature"] is None
     assert result["VF_CONTACT_1"]["contactStatus"] is None
     assert result[LAST_MESSAGE_KEY] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options, expected", [
+    ({}, 5),
+    ({CONF_POLL_INTERVAL: 3, CONF_SYSTEM_ID: "system-a"}, 3),
+    ({CONF_POLL_INTERVAL: 10, CONF_SYSTEM_ID: "system-b"}, 10),
+])
+async def test_poll_interval_is_per_entry(hass, options, expected):
+    entry = _entry()
+    entry.options = options
+    with patch("custom_components.insnrg.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        coordinator = InsnrgPoolDataUpdateCoordinator(hass, entry)
+    assert coordinator.update_interval == timedelta(minutes=expected)
+    entry.options = {**options, CONF_POLL_INTERVAL: 3}
+    await coordinator.async_options_updated(hass, entry)
+    assert coordinator.update_interval == timedelta(minutes=3)
