@@ -108,8 +108,11 @@ The requests use the existing account credentials and are limited to one
 attempt per integration entry every five minutes, including failures. The
 cooldown is in memory and starts over on an integration reload or restart. The
 integration does not guess a system or device type, and skips recovery when the
-cloud read fails or the timestamp is unknown. Subsequent normal polling or
-readback checks determine whether a newer message arrives; HTTP acceptance is
+cloud read fails or the timestamp is unknown. After an accepted recovery
+request, the integration waits 15 seconds and reads the cloud once more;
+if that read finds a newer message, it publishes the newer data immediately.
+A failed or unchanged readback retains the original result until a later poll.
+This adds one cloud read, not another live-data request. HTTP acceptance is
 not confirmation that the controller responded. A recent message from another
 record can mask a stale individual entity, so this is not a guarantee of
 freshness or command completion. The requests use the unsupported app API and

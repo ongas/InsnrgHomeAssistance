@@ -6,6 +6,7 @@ from inspect import signature
 import logging
 from time import monotonic
 import async_timeout
+from aiohttp import ClientError
 from .call_api import InsnrgPool
 from .exceptions import InsnrgPoolError
 from homeassistant.config_entries import ConfigEntry
@@ -27,6 +28,8 @@ from .const import (
 PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR]
 _LOGGER = logging.getLogger(__name__)
 RECOVERY_COOLDOWN = 300
+RECOVERY_READBACK_DELAY = 15
+RECOVERY_READBACK_TIMEOUT = 20
 _COORDINATOR_SUPPORTS_ENTRY = "config_entry" in signature(
     DataUpdateCoordinator.__init__
 ).parameters
@@ -103,7 +106,7 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
             revision != self._system_revision
             or not self.entry.options.get(CONF_STALE_RECOVERY, False)
         ):
-            return
+            return False
         timestamp = data.get(LAST_MESSAGE_KEY)
         if (
             not isinstance(timestamp, datetime)
@@ -113,13 +116,13 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
                 CONF_STALE_MINUTES, DEFAULT_STALE_MINUTES
             ))
         ):
-            return
+            return False
         now = monotonic()
         if (
             self._last_recovery_attempt is not None
             and now - self._last_recovery_attempt < RECOVERY_COOLDOWN
         ):
-            return
+            return False
         selected = self.entry.options.get(CONF_SYSTEM_ID)
         self._last_recovery_attempt = now
         sent = await self.insnrg_pool.request_live_data(
@@ -131,11 +134,41 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         )
         if sent:
             _LOGGER.info(
-                "Requested Insnrg live data after a stale update; "
-                "subsequent polling must verify a newer message"
+                "Requested Insnrg live data after a stale update; checking for a newer message"
             )
         else:
             _LOGGER.warning("Unable to request Insnrg live data after a stale update")
+        return sent
+
+    async def _async_recovery_readback(self, data, revision):
+        """Read once after recovery without issuing another live-data request."""
+        selected = self.entry.options.get(CONF_SYSTEM_ID)
+        await asyncio.sleep(RECOVERY_READBACK_DELAY)
+        if (
+            revision != self._system_revision
+            or selected != self.entry.options.get(CONF_SYSTEM_ID)
+            or not self.entry.options.get(CONF_STALE_RECOVERY, False)
+        ):
+            return data
+        try:
+            async with async_timeout.timeout(RECOVERY_READBACK_TIMEOUT):
+                updated = await self.insnrg_pool.get_insnrg_pool_data()
+        except (InsnrgPoolError, ClientError, OSError, TimeoutError):
+            _LOGGER.warning("Insnrg recovery readback failed; retaining the last successful read")
+            return data
+        if revision != self._system_revision or selected != self.entry.options.get(CONF_SYSTEM_ID):
+            return data
+        old_timestamp = data.get(LAST_MESSAGE_KEY)
+        new_timestamp = updated.get(LAST_MESSAGE_KEY)
+        if (
+            isinstance(new_timestamp, datetime)
+            and new_timestamp.utcoffset() is not None
+            and new_timestamp > old_timestamp
+        ):
+            _LOGGER.info("Insnrg recovery readback found a newer message")
+            return updated
+        _LOGGER.info("Insnrg recovery readback did not find a newer message")
+        return data
 
     @staticmethod
     def _clear_register_readings(data):
@@ -176,7 +209,8 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
             if explicit or self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False):
-                await self._async_recover_stale_data(data, revision)
+                if await self._async_recover_stale_data(data, revision):
+                    data = await self._async_recovery_readback(data, revision)
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
             return data

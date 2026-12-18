@@ -1,4 +1,4 @@
-"""Tests for explicitly requested, stale-only app live-data recovery."""
+"""Tests for stale-only app live-data recovery and its readback."""
 import asyncio
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -15,6 +15,12 @@ from custom_components.insnrg.const import (
     CONF_SYSTEM_ID, LAST_MESSAGE_KEY,
 )
 from custom_components.insnrg.exceptions import InsnrgPoolError
+
+
+@pytest.fixture(autouse=True)
+def skip_readback_delay(monkeypatch):
+    """Keep recovery tests fast without changing the production delay."""
+    monkeypatch.setattr("custom_components.insnrg.RECOVERY_READBACK_DELAY", 0)
 
 
 def response(status, payload):
@@ -97,6 +103,130 @@ async def test_poll_recovery_requires_opt_in_and_stale_read(hass, options, age, 
     })
     await coordinator._async_update_data()
     assert coordinator.insnrg_pool.request_live_data.await_count == expected
+    assert coordinator.insnrg_pool.get_insnrg_pool_data.await_count == 1 + expected
+
+
+@pytest.mark.asyncio
+async def test_successful_recovery_reads_new_data_without_another_request(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_SYSTEM_ID: "system-a",
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    fresh = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(side_effect=[stale, fresh])
+
+    assert await coordinator._async_update_data() == fresh
+    assert coordinator.insnrg_pool.get_insnrg_pool_data.await_count == 2
+    coordinator.insnrg_pool.request_live_data.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readback", [
+    None,
+    "bad timestamp",
+    datetime(2000, 1, 1, tzinfo=timezone.utc),
+])
+async def test_unusable_recovery_readback_keeps_successful_data(hass, readback):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(
+        side_effect=[stale, {LAST_MESSAGE_KEY: readback}]
+    )
+    assert await coordinator._async_update_data() == stale
+    coordinator.insnrg_pool.request_live_data.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [
+    InsnrgPoolError(500, "Server error"), ClientError("network error"), TimeoutError(),
+])
+async def test_failed_recovery_readback_keeps_successful_data(hass, error):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(side_effect=[stale, error])
+    assert await coordinator._async_update_data() == stale
+    coordinator.insnrg_pool.request_live_data.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_failed_recovery_does_not_read_back(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value=stale)
+    coordinator.insnrg_pool.request_live_data.return_value = False
+    assert await coordinator._async_update_data() == stale
+    coordinator.insnrg_pool.get_insnrg_pool_data.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_changed_system_during_recovery_does_not_read_back(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_SYSTEM_ID: "system-a",
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value=stale)
+
+    async def change_system(_still_current):
+        coordinator._system_revision += 1
+        coordinator.entry.options[CONF_SYSTEM_ID] = "system-b"
+        return True
+
+    coordinator.insnrg_pool.request_live_data.side_effect = change_system
+    result = await coordinator._async_update_data()
+    assert result[LAST_MESSAGE_KEY] is None
+    coordinator.insnrg_pool.get_insnrg_pool_data.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_changed_system_during_readback_clears_old_data(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_SYSTEM_ID: "system-a",
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    fresh = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    first_read, readback_started, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def read_data():
+        if not first_read.is_set():
+            first_read.set()
+            return stale
+        readback_started.set()
+        await finish.wait()
+        return fresh
+
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(side_effect=read_data)
+    task = asyncio.create_task(coordinator._async_update_data())
+    await asyncio.wait_for(readback_started.wait(), timeout=1)
+    coordinator._system_revision += 1
+    coordinator.entry.options[CONF_SYSTEM_ID] = "system-b"
+    finish.set()
+    assert (await task)[LAST_MESSAGE_KEY] is None
+
+
+@pytest.mark.asyncio
+async def test_disabling_recovery_skips_readback(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value=stale)
+
+    async def disable_recovery(_still_current):
+        coordinator.entry.options[CONF_STALE_RECOVERY] = False
+        return True
+
+    coordinator.insnrg_pool.request_live_data.side_effect = disable_recovery
+    assert await coordinator._async_update_data() == stale
+    coordinator.insnrg_pool.get_insnrg_pool_data.assert_awaited_once()
 
 
 @pytest.mark.asyncio
