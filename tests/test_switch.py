@@ -44,6 +44,7 @@ async def test_async_setup_entry(hass: HomeAssistant, mock_coordinator, mock_con
 
     assert async_add_entities.call_count == 1
     entities = async_add_entities.call_args[0][0]
+    assert async_add_entities.call_args[0][1] is False
     assert len(entities) == 2
     assert all(isinstance(e, InsnrgPoolSwitch) for e in entities)
     # Check that we have the expected entity names (order doesn't matter)

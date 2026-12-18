@@ -1,8 +1,10 @@
 """The InsnrgPool integration."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 import asyncio
+from inspect import signature
 import logging
+from time import monotonic
 import async_timeout
 from .call_api import InsnrgPool
 from .exceptions import InsnrgPoolError
@@ -17,12 +19,17 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from .const import (
-    ATTRIBUTION, CONF_POLL_INTERVAL, CONF_SYSTEM_ID, DEFAULT_POLL_INTERVAL,
-    DOMAIN, LAST_MESSAGE_KEY, TEMPERATURE_TARGETS,
+    ATTRIBUTION, CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
+    CONF_SYSTEM_ID, DEFAULT_POLL_INTERVAL, DEFAULT_STALE_MINUTES, DOMAIN,
+    LAST_MESSAGE_KEY, TEMPERATURE_TARGETS,
 )
 
 PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR]
 _LOGGER = logging.getLogger(__name__)
+RECOVERY_COOLDOWN = 300
+_COORDINATOR_SUPPORTS_ENTRY = "config_entry" in signature(
+    DataUpdateCoordinator.__init__
+).parameters
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Insnrg Pool from a config entry."""
     insnrg_pool = InsnrgPool(
@@ -70,9 +77,13 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         self.entry = entry
         self._system_revision = 0
         self._update_lock = asyncio.Lock()
+        self._explicit_refresh_pending = False
+        self._last_recovery_attempt = None
+        coordinator_options = {"config_entry": entry} if _COORDINATOR_SUPPORTS_ENTRY else {}
         super().__init__(
             hass, _LOGGER, name=DOMAIN,
             update_interval=timedelta(minutes=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)),
+            **coordinator_options,
         )
 
     async def async_options_updated(self, hass, entry):
@@ -80,6 +91,51 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         self.update_interval = timedelta(
             minutes=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
         )
+
+    async def async_request_refresh(self):
+        """Mark an explicit request, including one deferred by the debouncer."""
+        self._explicit_refresh_pending = True
+        await super().async_request_refresh()
+
+    async def _async_recover_stale_data(self, data, revision):
+        """Request live data following a successful, explicitly requested read."""
+        if (
+            revision != self._system_revision
+            or not self.entry.options.get(CONF_STALE_RECOVERY, False)
+        ):
+            return
+        timestamp = data.get(LAST_MESSAGE_KEY)
+        if (
+            not isinstance(timestamp, datetime)
+            or timestamp.utcoffset() is None
+            or datetime.now(timezone.utc) - timestamp
+            < timedelta(minutes=self.entry.options.get(
+                CONF_STALE_MINUTES, DEFAULT_STALE_MINUTES
+            ))
+        ):
+            return
+        now = monotonic()
+        if (
+            self._last_recovery_attempt is not None
+            and now - self._last_recovery_attempt < RECOVERY_COOLDOWN
+        ):
+            return
+        selected = self.entry.options.get(CONF_SYSTEM_ID)
+        self._last_recovery_attempt = now
+        sent = await self.insnrg_pool.request_live_data(
+            lambda: (
+                self._system_revision == revision
+                and self.entry.options.get(CONF_SYSTEM_ID) == selected
+                and self.entry.options.get(CONF_STALE_RECOVERY, False)
+            )
+        )
+        if sent:
+            _LOGGER.info(
+                "Requested Insnrg live data after a stale update; "
+                "subsequent polling must verify a newer message"
+            )
+        else:
+            _LOGGER.warning("Unable to request Insnrg live data after a stale update")
 
     @staticmethod
     def _clear_register_readings(data):
@@ -107,6 +163,8 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
     async def _async_update_data(self):
         """Update data via library."""
         async with self._update_lock:
+            explicit = self._explicit_refresh_pending
+            self._explicit_refresh_pending = False
             revision = self._system_revision
             self.insnrg_pool.select_system(self.entry.options.get(CONF_SYSTEM_ID))
             async with async_timeout.timeout(60):
@@ -115,6 +173,10 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
                 except InsnrgPoolError as error:
                     _LOGGER.error("Insnrg Pool query did not complete")
                     raise UpdateFailed(error) from error
+            if revision != self._system_revision:
+                return self._clear_register_readings(data)
+            if explicit:
+                await self._async_recover_stale_data(data, revision)
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
             return data

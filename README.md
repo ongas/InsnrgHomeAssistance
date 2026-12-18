@@ -88,6 +88,28 @@ cloud, not how often the equipment sends data. Shorter intervals increase API
 traffic; Insnrg's rate limits are not known. An already scheduled poll retains
 its previous timing; later polls use the new interval.
 
+### Optional stale-data recovery
+
+The integration options include **Request live data when an explicitly
+requested update is stale** (off by default) and a configurable message-age
+threshold (default five minutes). When enabled, an explicit entity update or
+command-readback refresh first reads the cloud normally. If that read succeeds
+but the newest live message is older than the threshold, the integration asks
+the selected system for live data using the app's `GET_LIVE_DATA` and/or
+`GET_LIVE_DATA_EXP` requests. It only requests device types reported in that
+system's live records. Periodic polling by itself does not send these requests.
+
+The requests use the existing account credentials and are limited to one
+attempt per integration entry every five minutes, including failures. The
+cooldown is in memory and starts over on an integration reload or restart. The
+integration does not guess a system or device type, and skips recovery when the
+cloud read fails or the timestamp is unknown. Subsequent normal polling or
+readback checks determine whether a newer message arrives; HTTP acceptance is
+not confirmation that the controller responded. A recent message from another
+record can mask a stale individual entity, so this is not a guarantee of
+freshness or command completion. The requests use the unsupported app API and
+may stop working if Insnrg changes it.
+
 Insnrg switches expose a `command_status` attribute: `idle`, `pending`,
 `confirmed`, or `unconfirmed`. This tracks commands sent through that switch;
 it does not change the switch's on/off state or track commands sent through

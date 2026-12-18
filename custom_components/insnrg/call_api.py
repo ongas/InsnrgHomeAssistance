@@ -9,6 +9,7 @@ _LOGGER = logging.getLogger(__name__)
 LOGIN_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/login"
 CMD_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/cmd"
 SYSTEM_VALUES_URL = "https://q5nhxjkqu4.execute-api.us-east-2.amazonaws.com/prod/items"
+SYSTEM_COMMAND_URL = "https://95osjk2ux7.execute-api.us-east-2.amazonaws.com/prod/send"
 
 
 class InsnrgPool:
@@ -20,6 +21,8 @@ class InsnrgPool:
         self._password = password
         self._session = session
         self._system_id = system_id
+        self._live_system_id = None
+        self._live_device_types = set()
 
     def select_system(self, system_id):
         """Set the system to use for subsequent register reads."""
@@ -170,6 +173,8 @@ class InsnrgPool:
 
     async def _get_last_message_received(self, login_data):
         """Use the app's latest live-record update for the selected system."""
+        self._live_system_id = None
+        self._live_device_types = set()
         system_id = self._selected_system_id(login_data)
         if system_id is None:
             return None
@@ -200,12 +205,63 @@ class InsnrgPool:
                     timestamp = datetime.fromisoformat(item["updatedAt"].replace("Z", "+00:00"))
                     if timestamp.utcoffset() is not None:
                         timestamps.append(timestamp.astimezone(timezone.utc))
+                        if item.get("deviceType") in ("chlorinator", "expansion"):
+                            self._live_device_types.add(item["deviceType"])
                 except (ValueError, OverflowError):
                     continue
+            if timestamps:
+                self._live_system_id = system_id
             return max(timestamps, default=None)
         except (ClientError, KeyError, TypeError, ValueError, OSError, TimeoutError):
             _LOGGER.debug("Unable to read last Insnrg message time", exc_info=True)
             return None
+
+    async def request_live_data(self, still_current):
+        """Ask only previously observed device types for live data, without controls."""
+        system_id = self._live_system_id
+        device_types = set(self._live_device_types)
+        if not system_id or not device_types or not still_current():
+            return False
+        try:
+            async with asyncio.timeout(20):
+                response = await self._session.post(
+                    LOGIN_URL, json={"userName": self._userName, "password": self._password}
+                )
+                if response.status != 200:
+                    return False
+                login_data = await response.json(content_type=None)
+                if (
+                    not isinstance(login_data, dict)
+                    or self._selected_system_id(login_data) != system_id
+                    or not still_current()
+                ):
+                    return False
+                token = login_data["auth"]["idToken"]
+                if not isinstance(token, str) or not token:
+                    return False
+                success = True
+                commands = {
+                    "chlorinator": "GET_LIVE_DATA",
+                    "expansion": "GET_LIVE_DATA_EXP",
+                }
+                for device_type in sorted(device_types):
+                    if not still_current():
+                        return False
+                    response = await self._session.post(
+                        SYSTEM_COMMAND_URL,
+                        headers={"Authorization": f"Bearer {token}"},
+                        json={
+                            "systemId": system_id,
+                            "deviceType": device_type,
+                            "payloads": [{"cmd": commands[device_type], "valArgument": [""]}],
+                        },
+                    )
+                    if response.status != 200:
+                        success = False
+                return success
+        except (ClientError, KeyError, TypeError, ValueError, OSError, TimeoutError):
+            _LOGGER.debug("Unable to request Insnrg live data", exc_info=True)
+            return False
 
     async def _get_temperature_setpoint(self, login_data, register):
         """Read a half-degree target from the selected system's chlorinator."""

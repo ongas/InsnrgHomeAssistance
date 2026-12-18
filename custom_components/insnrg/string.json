@@ -19,7 +19,9 @@
     "step": {
       "init": {
         "data": {
-          "poll_interval_minutes": "Polling interval (minutes)"
+          "poll_interval_minutes": "Polling interval (minutes)",
+          "stale_recovery": "Request live data when an explicitly requested update is stale",
+          "stale_after_minutes": "Stale message age (minutes)"
         }
       }
     }

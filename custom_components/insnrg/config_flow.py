@@ -5,7 +5,10 @@ import voluptuous as vol
 from homeassistant import config_entries
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers import aiohttp_client
-from .const import CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL, DOMAIN
+from .const import (
+    CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
+    DEFAULT_POLL_INTERVAL, DEFAULT_STALE_MINUTES, DOMAIN,
+)
 _LOGGER = logging.getLogger(__name__)
 
 class InsnrgPoolConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
@@ -76,5 +79,13 @@ class InsnrgPoolOptionsFlow(config_entries.OptionsFlow):
                         CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=60)),
+                vol.Required(
+                    CONF_STALE_RECOVERY,
+                    default=self._entry.options.get(CONF_STALE_RECOVERY, False),
+                ): bool,
+                vol.Required(
+                    CONF_STALE_MINUTES,
+                    default=self._entry.options.get(CONF_STALE_MINUTES, DEFAULT_STALE_MINUTES),
+                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=1440)),
             }),
         )

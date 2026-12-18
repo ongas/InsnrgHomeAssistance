@@ -168,7 +168,9 @@ async def async_setup_entry(
             _LOGGER.debug("Created switch entity: %s (%s)", new_switch.entity_id, new_switch.name)
 
     _LOGGER.info(f"Insnrg switch setup: created {len(entities)} switch entities")
-    async_add_entities(entities, True)
+    # The coordinator already performed its first refresh during entry setup.
+    # Updating before add would be mistaken for an explicitly requested refresh.
+    async_add_entities(entities, False)
 
 
 class SwitchCommandStatusMixin:
