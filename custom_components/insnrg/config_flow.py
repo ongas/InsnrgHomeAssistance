@@ -6,7 +6,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers import aiohttp_client
 from .const import (
-    CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
+    CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
     DEFAULT_POLL_INTERVAL, DEFAULT_STALE_MINUTES, DOMAIN,
 )
 _LOGGER = logging.getLogger(__name__)
@@ -82,6 +82,10 @@ class InsnrgPoolOptionsFlow(config_entries.OptionsFlow):
                 vol.Required(
                     CONF_STALE_RECOVERY,
                     default=self._entry.options.get(CONF_STALE_RECOVERY, False),
+                ): bool,
+                vol.Required(
+                    CONF_AUTO_STALE_RECOVERY,
+                    default=self._entry.options.get(CONF_AUTO_STALE_RECOVERY, False),
                 ): bool,
                 vol.Required(
                     CONF_STALE_MINUTES,

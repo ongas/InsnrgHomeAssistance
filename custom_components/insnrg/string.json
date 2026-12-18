@@ -21,6 +21,7 @@
         "data": {
           "poll_interval_minutes": "Polling interval (minutes)",
           "stale_recovery": "Request live data when an explicitly requested update is stale",
+          "auto_stale_recovery": "Also request live data when a routine poll is stale (requires stale recovery)",
           "stale_after_minutes": "Stale message age (minutes)"
         }
       }

@@ -6,7 +6,8 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 
 from custom_components.insnrg.config_flow import InsnrgPoolConfigFlow
 from custom_components.insnrg.const import (
-    CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY, CONF_SYSTEM_ID,
+    CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_STALE_MINUTES,
+    CONF_STALE_RECOVERY, CONF_SYSTEM_ID,
 )
 
 
@@ -69,7 +70,8 @@ async def test_options_flow_preserves_existing_options(existing):
     flow = InsnrgPoolConfigFlow.async_get_options_flow(entry)
     form = await flow.async_step_init()
     assert form["data_schema"]({}) == {
-        CONF_POLL_INTERVAL: 5, CONF_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5,
+        CONF_POLL_INTERVAL: 5, CONF_STALE_RECOVERY: False,
+        CONF_AUTO_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5,
     }
     for interval in (0, 61):
         with pytest.raises(vol.Invalid):
@@ -87,5 +89,6 @@ async def test_options_form_defaults_to_saved_poll_interval():
     flow = InsnrgPoolConfigFlow.async_get_options_flow(entry)
     form = await flow.async_step_init()
     assert form["data_schema"]({}) == {
-        CONF_POLL_INTERVAL: 3, CONF_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5,
+        CONF_POLL_INTERVAL: 3, CONF_STALE_RECOVERY: False,
+        CONF_AUTO_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5,
     }

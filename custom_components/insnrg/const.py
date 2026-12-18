@@ -6,6 +6,7 @@ CONF_SYSTEM_ID = "system_id"
 CONF_POLL_INTERVAL = "poll_interval_minutes"
 DEFAULT_POLL_INTERVAL = 5
 CONF_STALE_RECOVERY = "stale_recovery"
+CONF_AUTO_STALE_RECOVERY = "auto_stale_recovery"
 CONF_STALE_MINUTES = "stale_after_minutes"
 DEFAULT_STALE_MINUTES = 5
 SYSTEMS_KEY = "_account_systems"

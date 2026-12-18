@@ -11,7 +11,8 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from custom_components.insnrg import InsnrgPoolDataUpdateCoordinator
 from custom_components.insnrg.call_api import InsnrgPool, LOGIN_URL, SYSTEM_COMMAND_URL
 from custom_components.insnrg.const import (
-    CONF_STALE_MINUTES, CONF_STALE_RECOVERY, CONF_SYSTEM_ID, LAST_MESSAGE_KEY,
+    CONF_AUTO_STALE_RECOVERY, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
+    CONF_SYSTEM_ID, LAST_MESSAGE_KEY,
 )
 from custom_components.insnrg.exceptions import InsnrgPoolError
 
@@ -77,6 +78,55 @@ async def test_regular_poll_does_not_request_live_data(hass):
         LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1),
     })
     await coordinator._async_update_data()
+    coordinator.insnrg_pool.request_live_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("options", "age", "expected"), [
+    ({CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True}, 6, 1),
+    ({CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True}, 1, 0),
+    ({CONF_STALE_RECOVERY: True}, 60, 0),
+    ({CONF_AUTO_STALE_RECOVERY: True}, 60, 0),
+    ({CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+      CONF_STALE_MINUTES: 20}, 6, 0),
+])
+async def test_poll_recovery_requires_opt_in_and_stale_read(hass, options, age, expected):
+    coordinator = coordinator_for(hass, options)
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value={
+        LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=age),
+    })
+    await coordinator._async_update_data()
+    assert coordinator.insnrg_pool.request_live_data.await_count == expected
+
+
+@pytest.mark.asyncio
+async def test_poll_recovery_respects_cooldown_after_failure(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_SYSTEM_ID: "system-b",
+    })
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value={
+        LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1),
+    })
+    coordinator.insnrg_pool.request_live_data.return_value = False
+    with patch("custom_components.insnrg.monotonic", side_effect=[100, 399, 400]):
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+    assert coordinator.insnrg_pool.request_live_data.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_failed_poll_never_recovers_from_cached_data(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    coordinator.data = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(
+        side_effect=InsnrgPoolError(500, "Server error")
+    )
+    with pytest.raises(UpdateFailed):
+        await coordinator._async_update_data()
     coordinator.insnrg_pool.request_live_data.assert_not_awaited()
 
 

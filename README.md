@@ -92,12 +92,17 @@ its previous timing; later polls use the new interval.
 
 The integration options include **Request live data when an explicitly
 requested update is stale** (off by default) and a configurable message-age
-threshold (default five minutes). When enabled, an explicit entity update or
-command-readback refresh first reads the cloud normally. If that read succeeds
-but the newest live message is older than the threshold, the integration asks
+threshold (default five minutes). A separate **Also request live data when a
+routine poll is stale** option, also off by default, enables recovery on normal
+polls and requires the first option to be enabled. Existing installations do
+not acquire polling recovery automatically. Each refresh reads the cloud first.
+If that read succeeds but the newest live message is older than the threshold,
+the integration asks
 the selected system for live data using the app's `GET_LIVE_DATA` and/or
 `GET_LIVE_DATA_EXP` requests. It only requests device types reported in that
-system's live records. Periodic polling by itself does not send these requests.
+system's live records. Recovery requests are conditional on a stale reading,
+not sent at fixed intervals. When both options are enabled, the first read at
+integration setup can also request recovery if it reports stale data.
 
 The requests use the existing account credentials and are limited to one
 attempt per integration entry every five minutes, including failures. The

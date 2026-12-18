@@ -19,7 +19,7 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from .const import (
-    ATTRIBUTION, CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
+    ATTRIBUTION, CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
     CONF_SYSTEM_ID, DEFAULT_POLL_INTERVAL, DEFAULT_STALE_MINUTES, DOMAIN,
     LAST_MESSAGE_KEY, TEMPERATURE_TARGETS,
 )
@@ -98,7 +98,7 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         await super().async_request_refresh()
 
     async def _async_recover_stale_data(self, data, revision):
-        """Request live data following a successful, explicitly requested read."""
+        """Request live data when a successful cloud read remains stale."""
         if (
             revision != self._system_revision
             or not self.entry.options.get(CONF_STALE_RECOVERY, False)
@@ -175,7 +175,7 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
                     raise UpdateFailed(error) from error
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
-            if explicit:
+            if explicit or self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False):
                 await self._async_recover_stale_data(data, revision)
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
