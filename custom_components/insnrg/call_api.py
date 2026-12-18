@@ -220,24 +220,38 @@ class InsnrgPool:
         """Ask only previously observed device types for live data, without controls."""
         system_id = self._live_system_id
         device_types = set(self._live_device_types)
-        if not system_id or not device_types or not still_current():
+        if not system_id:
+            _LOGGER.warning("Insnrg live-data request skipped: no verified system")
             return False
+        if not device_types:
+            _LOGGER.warning("Insnrg live-data request skipped: no observed supported device types")
+            return False
+        if not still_current():
+            _LOGGER.warning("Insnrg live-data request cancelled: selection or recovery setting changed")
+            return False
+        stage = "login"
+        accepted = 0
         try:
             async with asyncio.timeout(20):
                 response = await self._session.post(
                     LOGIN_URL, json={"userName": self._userName, "password": self._password}
                 )
                 if response.status != 200:
+                    _LOGGER.warning("Insnrg live-data login failed: HTTP %s", response.status)
                     return False
                 login_data = await response.json(content_type=None)
-                if (
-                    not isinstance(login_data, dict)
-                    or self._selected_system_id(login_data) != system_id
-                    or not still_current()
-                ):
+                if not isinstance(login_data, dict):
+                    _LOGGER.warning("Insnrg live-data login returned an invalid response")
+                    return False
+                if self._selected_system_id(login_data) != system_id:
+                    _LOGGER.warning("Insnrg live-data request skipped: selected system could not be verified")
+                    return False
+                if not still_current():
+                    _LOGGER.warning("Insnrg live-data request cancelled: selection or recovery setting changed")
                     return False
                 token = login_data["auth"]["idToken"]
                 if not isinstance(token, str) or not token:
+                    _LOGGER.warning("Insnrg live-data login returned an invalid token")
                     return False
                 success = True
                 commands = {
@@ -246,7 +260,12 @@ class InsnrgPool:
                 }
                 for device_type in sorted(device_types):
                     if not still_current():
+                        _LOGGER.warning(
+                            "Insnrg live-data request cancelled after %s accepted response(s): "
+                            "selection or recovery setting changed", accepted
+                        )
                         return False
+                    stage = f"{device_type} live-data request"
                     response = await self._session.post(
                         SYSTEM_COMMAND_URL,
                         headers={"Authorization": f"Bearer {token}"},
@@ -257,10 +276,36 @@ class InsnrgPool:
                         },
                     )
                     if response.status != 200:
+                        _LOGGER.warning(
+                            "Insnrg %s live-data request failed: HTTP %s; "
+                            "%s previous request(s) accepted",
+                            device_type, response.status, accepted,
+                        )
                         success = False
+                    else:
+                        accepted += 1
+                if not success and accepted:
+                    _LOGGER.warning(
+                        "Insnrg live-data recovery was incomplete; %s request(s) accepted", accepted
+                    )
                 return success
-        except (ClientError, KeyError, TypeError, ValueError, OSError, TimeoutError):
-            _LOGGER.debug("Unable to request Insnrg live data", exc_info=True)
+        except TimeoutError:
+            _LOGGER.warning(
+                "Insnrg live-data %s timed out; %s previous request(s) accepted; "
+                "the timed-out request's delivery is unknown", stage, accepted
+            )
+            return False
+        except (ClientError, OSError):
+            _LOGGER.warning(
+                "Insnrg live-data %s failed due to a network error; "
+                "%s previous request(s) accepted; delivery may be unknown", stage, accepted
+            )
+            return False
+        except (KeyError, TypeError, ValueError):
+            _LOGGER.warning(
+                "Insnrg live-data %s failed due to an invalid response; "
+                "%s previous request(s) accepted", stage, accepted
+            )
             return False
 
     async def _get_temperature_setpoint(self, login_data, register):

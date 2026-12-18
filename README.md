@@ -108,8 +108,10 @@ not sent at fixed intervals. When both options are enabled, the first read at
 integration setup can also request recovery if it reports stale data.
 
 The requests use the existing account credentials and are limited to one
-attempt per integration entry every five minutes, including failures. The
-cooldown is in memory and starts over on an integration reload or restart. The
+attempt per integration entry during a configurable cooldown (1–1440 minutes,
+default five), including failures. Shorter cooldowns can increase request
+traffic; Insnrg's rate limits are not known. The cooldown is in memory and
+starts over on an integration reload or restart. The
 integration does not guess a system or device type, and skips recovery when the
 cloud read fails or the timestamp is unknown. If a message is already stale
 after a check, later routine polls handle retries; the deadline check does not

@@ -20,14 +20,14 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from .const import (
-    ATTRIBUTION, CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
-    CONF_SYSTEM_ID, DEFAULT_POLL_INTERVAL, DEFAULT_STALE_MINUTES, DOMAIN,
+    ATTRIBUTION, CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_RECOVERY_COOLDOWN,
+    CONF_STALE_MINUTES, CONF_STALE_RECOVERY, CONF_SYSTEM_ID, DEFAULT_POLL_INTERVAL,
+    DEFAULT_RECOVERY_COOLDOWN, DEFAULT_STALE_MINUTES, DOMAIN,
     LAST_MESSAGE_KEY, TEMPERATURE_TARGETS,
 )
 
 PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR]
 _LOGGER = logging.getLogger(__name__)
-RECOVERY_COOLDOWN = 300
 RECOVERY_READBACK_DELAY = 15
 RECOVERY_READBACK_TIMEOUT = 20
 _COORDINATOR_SUPPORTS_ENTRY = "config_entry" in signature(
@@ -178,7 +178,9 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         now = monotonic()
         if (
             self._last_recovery_attempt is not None
-            and now - self._last_recovery_attempt < RECOVERY_COOLDOWN
+            and now - self._last_recovery_attempt < 60 * self.entry.options.get(
+                CONF_RECOVERY_COOLDOWN, DEFAULT_RECOVERY_COOLDOWN
+            )
         ):
             return False
         selected = self.entry.options.get(CONF_SYSTEM_ID)

@@ -6,7 +6,7 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 
 from custom_components.insnrg.config_flow import InsnrgPoolConfigFlow
 from custom_components.insnrg.const import (
-    CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_STALE_MINUTES,
+    CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_RECOVERY_COOLDOWN, CONF_STALE_MINUTES,
     CONF_STALE_RECOVERY, CONF_SYSTEM_ID,
 )
 
@@ -71,11 +71,15 @@ async def test_options_flow_preserves_existing_options(existing):
     form = await flow.async_step_init()
     assert form["data_schema"]({}) == {
         CONF_POLL_INTERVAL: 5, CONF_STALE_RECOVERY: False,
-        CONF_AUTO_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5,
+        CONF_AUTO_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5, CONF_RECOVERY_COOLDOWN: 5,
     }
     for interval in (0, 61):
         with pytest.raises(vol.Invalid):
             form["data_schema"]({CONF_POLL_INTERVAL: interval})
+    for interval in (0, 1441):
+        with pytest.raises(vol.Invalid):
+            form["data_schema"]({CONF_RECOVERY_COOLDOWN: interval})
+    assert form["data_schema"]({CONF_RECOVERY_COOLDOWN: 2})[CONF_RECOVERY_COOLDOWN] == 2
     flow.async_create_entry = MagicMock(return_value={"type": "create_entry"})
     await flow.async_step_init({CONF_POLL_INTERVAL: 3})
     flow.async_create_entry.assert_called_once_with(
@@ -85,10 +89,12 @@ async def test_options_flow_preserves_existing_options(existing):
 
 @pytest.mark.asyncio
 async def test_options_form_defaults_to_saved_poll_interval():
-    entry = MagicMock(options={CONF_POLL_INTERVAL: 3, CONF_SYSTEM_ID: "system-b"})
+    entry = MagicMock(options={
+        CONF_POLL_INTERVAL: 3, CONF_SYSTEM_ID: "system-b", CONF_RECOVERY_COOLDOWN: 2,
+    })
     flow = InsnrgPoolConfigFlow.async_get_options_flow(entry)
     form = await flow.async_step_init()
     assert form["data_schema"]({}) == {
         CONF_POLL_INTERVAL: 3, CONF_STALE_RECOVERY: False,
-        CONF_AUTO_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5,
+        CONF_AUTO_STALE_RECOVERY: False, CONF_STALE_MINUTES: 5, CONF_RECOVERY_COOLDOWN: 2,
     }

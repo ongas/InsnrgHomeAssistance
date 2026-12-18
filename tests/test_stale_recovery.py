@@ -11,7 +11,7 @@ from homeassistant.helpers.update_coordinator import UpdateFailed
 from custom_components.insnrg import InsnrgPoolDataUpdateCoordinator
 from custom_components.insnrg.call_api import InsnrgPool, LOGIN_URL, SYSTEM_COMMAND_URL
 from custom_components.insnrg.const import (
-    CONF_AUTO_STALE_RECOVERY, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
+    CONF_AUTO_STALE_RECOVERY, CONF_RECOVERY_COOLDOWN, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
     CONF_SYSTEM_ID, LAST_MESSAGE_KEY,
 )
 from custom_components.insnrg.exceptions import InsnrgPoolError
@@ -465,6 +465,45 @@ async def test_poll_recovery_respects_cooldown_after_failure(hass):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("options", "boundary"), [
+    ({}, 300),
+    ({CONF_RECOVERY_COOLDOWN: 2}, 120),
+    ({CONF_RECOVERY_COOLDOWN: 7}, 420),
+])
+async def test_recovery_cooldown_is_per_entry_and_includes_failures(hass, options, boundary):
+    coordinator = coordinator_for(hass, {
+        **options, CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value={
+        LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1),
+    })
+    coordinator.insnrg_pool.request_live_data.return_value = False
+    with patch("custom_components.insnrg.monotonic", side_effect=[1000, 1000 + boundary - 1, 1000 + boundary]):
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+    assert coordinator.insnrg_pool.request_live_data.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_cooldown_change_uses_time_since_existing_attempt(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value={
+        LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1),
+    })
+    coordinator.insnrg_pool.request_live_data.return_value = False
+    with patch("custom_components.insnrg.monotonic", side_effect=[1000, 1120, 1120]):
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+        assert coordinator.insnrg_pool.request_live_data.await_count == 1
+        coordinator.entry.options[CONF_RECOVERY_COOLDOWN] = 2
+        await coordinator._async_update_data()
+    assert coordinator.insnrg_pool.request_live_data.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_failed_poll_never_recovers_from_cached_data(hass):
     coordinator = coordinator_for(hass, {
         CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
@@ -572,6 +611,80 @@ async def test_command_http_failure_is_reported():
     pool._live_device_types = {"chlorinator"}
     assert not await pool.request_live_data(lambda: True)
     assert session.post.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("failure", "during_command", "expected"), [
+    (TimeoutError("secret-password"), False, "login timed out"),
+    (TimeoutError("secret-password"), True, "chlorinator live-data request timed out"),
+    (ClientError("secret-password"), False, "login failed due to a network error"),
+    (OSError("secret-password"), True, "chlorinator live-data request failed due to a network error"),
+    (ValueError("secret-password"), False, "login failed due to an invalid response"),
+])
+async def test_recovery_error_logs_stage_without_sensitive_details(
+    caplog, failure, during_command, expected
+):
+    login = response(200, {
+        "devices": [{"serial": "secret-system"}], "auth": {"idToken": "secret-token"},
+    })
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=[login, failure] if during_command else [failure])
+    pool = InsnrgPool(session, "secret-user", "secret-password", system_id="secret-system")
+    pool._live_system_id = "secret-system"
+    pool._live_device_types = {"chlorinator"}
+    assert not await pool.request_live_data(lambda: True)
+    assert expected in caplog.text
+    for value in ("secret-user", "secret-password", "secret-system", "secret-token"):
+        assert value not in caplog.text
+    assert session.post.await_count == (2 if during_command else 1)
+
+
+@pytest.mark.asyncio
+async def test_recovery_partial_acceptance_is_reported_without_retry(caplog):
+    session = MagicMock()
+    session.post = AsyncMock(side_effect=[
+        response(200, {"devices": [{"serial": "one"}], "auth": {"idToken": "token"}}),
+        response(200, {}),
+        response(503, {}),
+    ])
+    pool = InsnrgPool(session, "user", "password", system_id="one")
+    pool._live_system_id = "one"
+    pool._live_device_types = {"chlorinator", "expansion"}
+    assert not await pool.request_live_data(lambda: True)
+    assert "expansion live-data request failed: HTTP 503" in caplog.text
+    assert "recovery was incomplete; 1 request(s) accepted" in caplog.text
+    assert session.post.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("system", "types", "current", "expected"), [
+    (None, {"chlorinator"}, True, "no verified system"),
+    ("one", set(), True, "no observed supported device types"),
+    ("one", {"chlorinator"}, False, "selection or recovery setting changed"),
+])
+async def test_recovery_safety_skip_reason_has_no_cloud_request(
+    caplog, system, types, current, expected
+):
+    session = MagicMock()
+    session.post = AsyncMock()
+    pool = InsnrgPool(session, "user", "password")
+    pool._live_system_id = system
+    pool._live_device_types = types
+    assert not await pool.request_live_data(lambda: current)
+    assert expected in caplog.text
+    session.post.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_recovery_login_http_error_is_reported(caplog):
+    session = MagicMock()
+    session.post = AsyncMock(return_value=response(401, {}))
+    pool = InsnrgPool(session, "user", "password")
+    pool._live_system_id = "one"
+    pool._live_device_types = {"chlorinator"}
+    assert not await pool.request_live_data(lambda: True)
+    assert "live-data login failed: HTTP 401" in caplog.text
+    session.post.assert_awaited_once()
 
 
 @pytest.mark.asyncio
