@@ -23,6 +23,22 @@ def skip_readback_delay(monkeypatch):
     monkeypatch.setattr("custom_components.insnrg.RECOVERY_READBACK_DELAY", 0)
 
 
+@pytest.fixture(autouse=True)
+def clean_up_stale_timers(monkeypatch):
+    """Clean up coordinators created with a mock config entry."""
+    coordinators = []
+    original = InsnrgPoolDataUpdateCoordinator.__init__
+
+    def init(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        coordinators.append(self)
+
+    monkeypatch.setattr(InsnrgPoolDataUpdateCoordinator, "__init__", init)
+    yield
+    for coordinator in coordinators:
+        coordinator._stop_stale_checks()
+
+
 def response(status, payload):
     result = MagicMock(status=status)
     result.json = AsyncMock(return_value=payload)
@@ -37,6 +53,208 @@ def coordinator_for(hass, options):
         coordinator = InsnrgPoolDataUpdateCoordinator(hass, entry)
     coordinator.insnrg_pool.request_live_data = AsyncMock(return_value=True)
     return coordinator
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("system", ["alpha", "another-system"])
+async def test_deadline_reads_cloud_then_recovers_only_if_still_stale(hass, system):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_SYSTEM_ID: system, CONF_STALE_MINUTES: 1,
+    })
+    hass.async_create_task.side_effect = asyncio.create_task
+    almost_stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(seconds=59.9)}
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=2)}
+    fresh = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(
+        side_effect=[almost_stale, stale, fresh]
+    )
+    coordinator.insnrg_pool.select_system = MagicMock()
+    finished = asyncio.Event()
+
+    async def refresh():
+        coordinator.data = await coordinator._async_update_data()
+        finished.set()
+
+    coordinator.async_refresh = refresh
+    await coordinator._async_update_data()
+    await asyncio.wait_for(finished.wait(), 2)
+    assert coordinator.data == fresh
+    assert coordinator.insnrg_pool.get_insnrg_pool_data.await_count == 3
+    coordinator.insnrg_pool.request_live_data.assert_awaited_once()
+    assert coordinator.insnrg_pool.select_system.call_args.args == (system,)
+    assert coordinator._stale_check is not None
+
+
+@pytest.mark.asyncio
+async def test_deadline_new_cloud_message_avoids_recovery(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_STALE_MINUTES: 1,
+    })
+    hass.async_create_task.side_effect = asyncio.create_task
+    old = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(seconds=59.9)}
+    new = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(side_effect=[old, new])
+    finished = asyncio.Event()
+
+    async def refresh():
+        coordinator.data = await coordinator._async_update_data()
+        finished.set()
+
+    coordinator.async_refresh = refresh
+    await coordinator._async_update_data()
+    await asyncio.wait_for(finished.wait(), 2)
+    assert coordinator.data == new
+    coordinator.insnrg_pool.request_live_data.assert_not_awaited()
+    assert coordinator._stale_check is not None
+
+
+@pytest.mark.asyncio
+async def test_new_poll_replaces_old_message_deadline(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_STALE_MINUTES: 1,
+    })
+    old = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(seconds=45)}
+    new = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(side_effect=[old, new])
+    await coordinator._async_update_data()
+    first_handle = coordinator._stale_check
+    await coordinator._async_update_data()
+    assert first_handle.cancelled()
+    assert coordinator._stale_check.when() - first_handle.when() > 40
+    coordinator.insnrg_pool.request_live_data.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stale_deadline_does_not_loop_on_unchanged_data(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value=stale)
+    await coordinator._async_update_data()
+    assert coordinator._stale_check is None
+    coordinator.insnrg_pool.request_live_data.assert_awaited_once()
+    assert coordinator.insnrg_pool.get_insnrg_pool_data.await_count == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timestamp", [None, "bad", datetime(2020, 1, 1)])
+async def test_unknown_timestamp_does_not_schedule_deadline(hass, timestamp):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    coordinator._schedule_stale_check({LAST_MESSAGE_KEY: timestamp})
+    assert coordinator._stale_check is None
+
+
+@pytest.mark.asyncio
+async def test_options_reschedule_and_disabling_cancels_deadline(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_STALE_MINUTES: 5,
+    })
+    coordinator.data = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    coordinator._schedule_stale_check(coordinator.data)
+    old = coordinator._stale_check
+    coordinator.entry.options[CONF_STALE_MINUTES] = 2
+    await coordinator.async_options_updated(hass, coordinator.entry)
+    assert old.cancelled()
+    assert 110 < coordinator._stale_check.when() - asyncio.get_running_loop().time() <= 120
+    new = coordinator._stale_check
+    coordinator.entry.options[CONF_AUTO_STALE_RECOVERY] = False
+    await coordinator.async_options_updated(hass, coordinator.entry)
+    assert new.cancelled()
+    assert coordinator._stale_check is None
+
+
+@pytest.mark.asyncio
+async def test_unload_cancels_deadline_and_prevents_rescheduling(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    data = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    coordinator._schedule_stale_check(data)
+    handle = coordinator._stale_check
+    coordinator._stop_stale_checks()
+    assert handle.cancelled()
+    coordinator._schedule_stale_check(data)
+    assert coordinator._stale_check is None
+
+
+@pytest.mark.asyncio
+async def test_changed_system_invalidates_deadline(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_SYSTEM_ID: "first",
+    })
+    data = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    coordinator._schedule_stale_check(data)
+    coordinator.async_request_refresh = AsyncMock()
+    coordinator.async_set_updated_data = MagicMock()
+    handle = coordinator._stale_check
+    await coordinator.async_select_system("second")
+    assert handle.cancelled()
+    assert coordinator._stale_check is None
+    hass.async_create_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_options_enable_schedules_one_check_for_already_stale_data(hass):
+    coordinator = coordinator_for(hass, {CONF_STALE_RECOVERY: True})
+    coordinator.data = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1)}
+    coordinator.entry.options[CONF_AUTO_STALE_RECOVERY] = True
+    await coordinator.async_options_updated(hass, coordinator.entry)
+    assert coordinator._stale_check is not None
+    assert coordinator._stale_check.when() - asyncio.get_running_loop().time() <= 0.01
+    coordinator._stop_stale_checks()
+
+
+@pytest.mark.asyncio
+async def test_failed_deadline_read_does_not_request_or_reschedule(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_STALE_MINUTES: 1,
+    })
+    hass.async_create_task.side_effect = asyncio.create_task
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(side_effect=[
+        {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(seconds=59.9)},
+        InsnrgPoolError(500, "Server error"),
+    ])
+    finished = asyncio.Event()
+
+    async def refresh():
+        with pytest.raises(UpdateFailed):
+            await coordinator._async_update_data()
+        finished.set()
+
+    coordinator.async_refresh = refresh
+    await coordinator._async_update_data()
+    await asyncio.wait_for(finished.wait(), 2)
+    coordinator.insnrg_pool.request_live_data.assert_not_awaited()
+    assert coordinator._stale_check is None
+
+
+@pytest.mark.asyncio
+async def test_disabling_auto_during_request_invalidates_automatic_guard(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value={
+        LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(hours=1),
+    })
+
+    async def request(still_current):
+        assert still_current()
+        coordinator.entry.options[CONF_AUTO_STALE_RECOVERY] = False
+        assert not still_current()
+        return False
+
+    coordinator.insnrg_pool.request_live_data.side_effect = request
+    await coordinator._async_update_data()
+    assert coordinator._stale_check is None
 
 
 @pytest.mark.asyncio

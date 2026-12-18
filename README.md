@@ -95,7 +95,10 @@ requested update is stale** (off by default) and a configurable message-age
 threshold (default five minutes). A separate **Also request live data when a
 routine poll is stale** option, also off by default, enables recovery on normal
 polls and requires the first option to be enabled. Existing installations do
-not acquire polling recovery automatically. Each refresh reads the cloud first.
+not acquire polling recovery automatically. When both options are enabled, a
+fresh message also schedules a one-time cloud read when its age reaches the
+threshold, without waiting for the next routine poll. Each refresh reads the
+cloud first.
 If that read succeeds but the newest live message is older than the threshold,
 the integration asks
 the selected system for live data using the app's `GET_LIVE_DATA` and/or
@@ -108,8 +111,10 @@ The requests use the existing account credentials and are limited to one
 attempt per integration entry every five minutes, including failures. The
 cooldown is in memory and starts over on an integration reload or restart. The
 integration does not guess a system or device type, and skips recovery when the
-cloud read fails or the timestamp is unknown. After an accepted recovery
-request, the integration waits 15 seconds and reads the cloud once more;
+cloud read fails or the timestamp is unknown. If a message is already stale
+after a check, later routine polls handle retries; the deadline check does not
+loop. After an accepted recovery request, the integration waits 15 seconds and
+reads the cloud once more;
 if that read finds a newer message, it publishes the newer data immediately.
 A failed or unchanged readback retains the original result until a later poll.
 This adds one cloud read, not another live-data request. HTTP acceptance is

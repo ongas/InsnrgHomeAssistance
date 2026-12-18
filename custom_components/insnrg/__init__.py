@@ -45,6 +45,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         _LOGGER.error("Invalid authentication")
         return False
     coordinator = InsnrgPoolDataUpdateCoordinator(hass, entry)
+    entry.async_on_unload(coordinator._stop_stale_checks)
     await coordinator.async_config_entry_first_refresh()
     entry.async_on_unload(entry.add_update_listener(coordinator.async_options_updated))
     hass.data.setdefault(DOMAIN, {})
@@ -82,6 +83,8 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         self._update_lock = asyncio.Lock()
         self._explicit_refresh_pending = False
         self._last_recovery_attempt = None
+        self._stale_check = None
+        self._stale_checks_stopped = False
         coordinator_options = {"config_entry": entry} if _COORDINATOR_SUPPORTS_ENTRY else {}
         super().__init__(
             hass, _LOGGER, name=DOMAIN,
@@ -94,17 +97,72 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         self.update_interval = timedelta(
             minutes=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
         )
+        self._schedule_stale_check(self.data, check_stale_now=True)
+
+    def _cancel_stale_check(self):
+        """Cancel the pending one-shot stale check, if any."""
+        if self._stale_check is not None:
+            self._stale_check.cancel()
+            self._stale_check = None
+
+    def _stop_stale_checks(self):
+        """Prevent future checks after the config entry is unloaded."""
+        self._stale_checks_stopped = True
+        self._cancel_stale_check()
+
+    async def async_shutdown(self):
+        """Stop deadline checks along with the coordinator."""
+        self._stop_stale_checks()
+        await super().async_shutdown()
+
+    def _schedule_stale_check(self, data, *, check_stale_now=False):
+        """Schedule a single cloud read at the observed message's deadline."""
+        self._cancel_stale_check()
+        if (
+            self._stale_checks_stopped
+            or not self.entry.options.get(CONF_STALE_RECOVERY, False)
+            or not self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False)
+            or not isinstance(data, dict)
+        ):
+            return
+        timestamp = data.get(LAST_MESSAGE_KEY)
+        if not isinstance(timestamp, datetime) or timestamp.utcoffset() is None:
+            return
+        deadline = timestamp + timedelta(
+            minutes=self.entry.options.get(CONF_STALE_MINUTES, DEFAULT_STALE_MINUTES)
+        )
+        delay = (deadline - datetime.now(timezone.utc)).total_seconds()
+        if delay <= 0 and not check_stale_now:
+            return
+        revision = self._system_revision
+        selected = self.entry.options.get(CONF_SYSTEM_ID)
+
+        def check():
+            self._stale_check = None
+            if (
+                not self._stale_checks_stopped
+                and revision == self._system_revision
+                and selected == self.entry.options.get(CONF_SYSTEM_ID)
+                and self.entry.options.get(CONF_STALE_RECOVERY, False)
+                and self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False)
+            ):
+                _LOGGER.info("Checking Insnrg cloud data at stale-message deadline")
+                self.hass.async_create_task(self.async_refresh())
+
+        self._stale_check = asyncio.get_running_loop().call_later(max(0, delay), check)
 
     async def async_request_refresh(self):
         """Mark an explicit request, including one deferred by the debouncer."""
         self._explicit_refresh_pending = True
         await super().async_request_refresh()
 
-    async def _async_recover_stale_data(self, data, revision):
+    async def _async_recover_stale_data(self, data, revision, *, automatic=False):
         """Request live data when a successful cloud read remains stale."""
         if (
             revision != self._system_revision
+            or self._stale_checks_stopped
             or not self.entry.options.get(CONF_STALE_RECOVERY, False)
+            or (automatic and not self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False))
         ):
             return False
         timestamp = data.get(LAST_MESSAGE_KEY)
@@ -128,8 +186,10 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         sent = await self.insnrg_pool.request_live_data(
             lambda: (
                 self._system_revision == revision
+                and not self._stale_checks_stopped
                 and self.entry.options.get(CONF_SYSTEM_ID) == selected
                 and self.entry.options.get(CONF_STALE_RECOVERY, False)
+                and (not automatic or self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False))
             )
         )
         if sent:
@@ -146,6 +206,7 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         await asyncio.sleep(RECOVERY_READBACK_DELAY)
         if (
             revision != self._system_revision
+            or self._stale_checks_stopped
             or selected != self.entry.options.get(CONF_SYSTEM_ID)
             or not self.entry.options.get(CONF_STALE_RECOVERY, False)
         ):
@@ -187,6 +248,7 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         if system_id == self.entry.options.get(CONF_SYSTEM_ID):
             return
         self._system_revision += 1
+        self._cancel_stale_check()
         self.hass.config_entries.async_update_entry(
             self.entry, options={**self.entry.options, CONF_SYSTEM_ID: system_id}
         )
@@ -209,8 +271,9 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
             if explicit or self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False):
-                if await self._async_recover_stale_data(data, revision):
+                if await self._async_recover_stale_data(data, revision, automatic=not explicit):
                     data = await self._async_recovery_readback(data, revision)
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
+            self._schedule_stale_check(data)
             return data
