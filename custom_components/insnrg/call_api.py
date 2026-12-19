@@ -1,5 +1,6 @@
 import asyncio
 from datetime import datetime, timezone
+from enum import IntEnum
 from aiohttp import ClientError, ClientSession
 from .exceptions import InsnrgPoolError
 from .const import LAST_MESSAGE_KEY, SYSTEMS_KEY, TEMPERATURE_TARGETS
@@ -10,6 +11,15 @@ LOGIN_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/log
 CMD_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/cmd"
 SYSTEM_VALUES_URL = "https://q5nhxjkqu4.execute-api.us-east-2.amazonaws.com/prod/items"
 SYSTEM_COMMAND_URL = "https://95osjk2ux7.execute-api.us-east-2.amazonaws.com/prod/send"
+
+
+class LiveDataResult(IntEnum):
+    """Whether a live-data attempt warrants a follow-up cloud read."""
+
+    FAILED = 0
+    ACCEPTED = 1
+    PARTIAL = 2
+    DELIVERY_UNKNOWN = 3
 
 
 class InsnrgPool:
@@ -222,15 +232,16 @@ class InsnrgPool:
         device_types = set(self._live_device_types)
         if not system_id:
             _LOGGER.warning("Insnrg live-data request skipped: no verified system")
-            return False
+            return LiveDataResult.FAILED
         if not device_types:
             _LOGGER.warning("Insnrg live-data request skipped: no observed supported device types")
-            return False
+            return LiveDataResult.FAILED
         if not still_current():
             _LOGGER.warning("Insnrg live-data request cancelled: selection or recovery setting changed")
-            return False
+            return LiveDataResult.FAILED
         stage = "login"
         accepted = 0
+        command_in_flight = False
         try:
             async with asyncio.timeout(20):
                 response = await self._session.post(
@@ -238,21 +249,21 @@ class InsnrgPool:
                 )
                 if response.status != 200:
                     _LOGGER.warning("Insnrg live-data login failed: HTTP %s", response.status)
-                    return False
+                    return LiveDataResult.FAILED
                 login_data = await response.json(content_type=None)
                 if not isinstance(login_data, dict):
                     _LOGGER.warning("Insnrg live-data login returned an invalid response")
-                    return False
+                    return LiveDataResult.FAILED
                 if self._selected_system_id(login_data) != system_id:
                     _LOGGER.warning("Insnrg live-data request skipped: selected system could not be verified")
-                    return False
+                    return LiveDataResult.FAILED
                 if not still_current():
                     _LOGGER.warning("Insnrg live-data request cancelled: selection or recovery setting changed")
-                    return False
+                    return LiveDataResult.FAILED
                 token = login_data["auth"]["idToken"]
                 if not isinstance(token, str) or not token:
                     _LOGGER.warning("Insnrg live-data login returned an invalid token")
-                    return False
+                    return LiveDataResult.FAILED
                 success = True
                 commands = {
                     "chlorinator": "GET_LIVE_DATA",
@@ -264,8 +275,9 @@ class InsnrgPool:
                             "Insnrg live-data request cancelled after %s accepted response(s): "
                             "selection or recovery setting changed", accepted
                         )
-                        return False
+                        return LiveDataResult.FAILED
                     stage = f"{device_type} live-data request"
+                    command_in_flight = True
                     response = await self._session.post(
                         SYSTEM_COMMAND_URL,
                         headers={"Authorization": f"Bearer {token}"},
@@ -275,6 +287,7 @@ class InsnrgPool:
                             "payloads": [{"cmd": commands[device_type], "valArgument": [""]}],
                         },
                     )
+                    command_in_flight = False
                     if response.status != 200:
                         _LOGGER.warning(
                             "Insnrg %s live-data request failed: HTTP %s; "
@@ -288,25 +301,31 @@ class InsnrgPool:
                     _LOGGER.warning(
                         "Insnrg live-data recovery was incomplete; %s request(s) accepted", accepted
                     )
-                return success
+                if success:
+                    return LiveDataResult.ACCEPTED
+                return LiveDataResult.PARTIAL if accepted else LiveDataResult.FAILED
         except TimeoutError:
             _LOGGER.warning(
                 "Insnrg live-data %s timed out; %s previous request(s) accepted; "
-                "the timed-out request's delivery is unknown", stage, accepted
+                "the timed-out request's delivery may be unknown", stage, accepted
             )
-            return False
+            if command_in_flight:
+                return LiveDataResult.DELIVERY_UNKNOWN
+            return LiveDataResult.PARTIAL if accepted else LiveDataResult.FAILED
         except (ClientError, OSError):
             _LOGGER.warning(
                 "Insnrg live-data %s failed due to a network error; "
                 "%s previous request(s) accepted; delivery may be unknown", stage, accepted
             )
-            return False
+            if command_in_flight:
+                return LiveDataResult.DELIVERY_UNKNOWN
+            return LiveDataResult.PARTIAL if accepted else LiveDataResult.FAILED
         except (KeyError, TypeError, ValueError):
             _LOGGER.warning(
                 "Insnrg live-data %s failed due to an invalid response; "
                 "%s previous request(s) accepted", stage, accepted
             )
-            return False
+            return LiveDataResult.PARTIAL if accepted else LiveDataResult.FAILED
 
     async def _get_temperature_setpoint(self, login_data, register):
         """Read a half-degree target from the selected system's chlorinator."""

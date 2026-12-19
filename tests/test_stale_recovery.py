@@ -9,7 +9,9 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components.insnrg import InsnrgPoolDataUpdateCoordinator
-from custom_components.insnrg.call_api import InsnrgPool, LOGIN_URL, SYSTEM_COMMAND_URL
+from custom_components.insnrg.call_api import (
+    InsnrgPool, LiveDataResult, LOGIN_URL, SYSTEM_COMMAND_URL,
+)
 from custom_components.insnrg.const import (
     CONF_AUTO_STALE_RECOVERY, CONF_RECOVERY_COOLDOWN, CONF_STALE_MINUTES, CONF_STALE_RECOVERY,
     CONF_SYSTEM_ID, LAST_MESSAGE_KEY,
@@ -384,7 +386,10 @@ async def test_failed_recovery_does_not_read_back(hass):
 
 
 @pytest.mark.asyncio
-async def test_changed_system_during_recovery_does_not_read_back(hass):
+@pytest.mark.parametrize("outcome", [
+    LiveDataResult.ACCEPTED, LiveDataResult.PARTIAL, LiveDataResult.DELIVERY_UNKNOWN,
+])
+async def test_changed_system_during_recovery_does_not_read_back(hass, outcome):
     coordinator = coordinator_for(hass, {
         CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
         CONF_SYSTEM_ID: "system-a",
@@ -395,7 +400,7 @@ async def test_changed_system_during_recovery_does_not_read_back(hass):
     async def change_system(_still_current):
         coordinator._system_revision += 1
         coordinator.entry.options[CONF_SYSTEM_ID] = "system-b"
-        return True
+        return outcome
 
     coordinator.insnrg_pool.request_live_data.side_effect = change_system
     result = await coordinator._async_update_data()
@@ -431,7 +436,10 @@ async def test_changed_system_during_readback_clears_old_data(hass):
 
 
 @pytest.mark.asyncio
-async def test_disabling_recovery_skips_readback(hass):
+@pytest.mark.parametrize("outcome", [
+    LiveDataResult.ACCEPTED, LiveDataResult.PARTIAL, LiveDataResult.DELIVERY_UNKNOWN,
+])
+async def test_disabling_recovery_skips_readback(hass, outcome):
     coordinator = coordinator_for(hass, {
         CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
     })
@@ -440,7 +448,7 @@ async def test_disabling_recovery_skips_readback(hass):
 
     async def disable_recovery(_still_current):
         coordinator.entry.options[CONF_STALE_RECOVERY] = False
-        return True
+        return outcome
 
     coordinator.insnrg_pool.request_live_data.side_effect = disable_recovery
     assert await coordinator._async_update_data() == stale
@@ -614,15 +622,19 @@ async def test_command_http_failure_is_reported():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("failure", "during_command", "expected"), [
-    (TimeoutError("secret-password"), False, "login timed out"),
-    (TimeoutError("secret-password"), True, "chlorinator live-data request timed out"),
-    (ClientError("secret-password"), False, "login failed due to a network error"),
-    (OSError("secret-password"), True, "chlorinator live-data request failed due to a network error"),
-    (ValueError("secret-password"), False, "login failed due to an invalid response"),
+@pytest.mark.parametrize(("failure", "during_command", "expected", "outcome"), [
+    (TimeoutError("secret-password"), False, "login timed out", LiveDataResult.FAILED),
+    (TimeoutError("secret-password"), True, "chlorinator live-data request timed out",
+     LiveDataResult.DELIVERY_UNKNOWN),
+    (ClientError("secret-password"), False, "login failed due to a network error",
+     LiveDataResult.FAILED),
+    (OSError("secret-password"), True, "chlorinator live-data request failed due to a network error",
+     LiveDataResult.DELIVERY_UNKNOWN),
+    (ValueError("secret-password"), False, "login failed due to an invalid response",
+     LiveDataResult.FAILED),
 ])
 async def test_recovery_error_logs_stage_without_sensitive_details(
-    caplog, failure, during_command, expected
+    caplog, failure, during_command, expected, outcome
 ):
     login = response(200, {
         "devices": [{"serial": "secret-system"}], "auth": {"idToken": "secret-token"},
@@ -632,7 +644,7 @@ async def test_recovery_error_logs_stage_without_sensitive_details(
     pool = InsnrgPool(session, "secret-user", "secret-password", system_id="secret-system")
     pool._live_system_id = "secret-system"
     pool._live_device_types = {"chlorinator"}
-    assert not await pool.request_live_data(lambda: True)
+    assert await pool.request_live_data(lambda: True) == outcome
     assert expected in caplog.text
     for value in ("secret-user", "secret-password", "secret-system", "secret-token"):
         assert value not in caplog.text
@@ -650,10 +662,80 @@ async def test_recovery_partial_acceptance_is_reported_without_retry(caplog):
     pool = InsnrgPool(session, "user", "password", system_id="one")
     pool._live_system_id = "one"
     pool._live_device_types = {"chlorinator", "expansion"}
-    assert not await pool.request_live_data(lambda: True)
+    assert await pool.request_live_data(lambda: True) == LiveDataResult.PARTIAL
     assert "expansion live-data request failed: HTTP 503" in caplog.text
     assert "recovery was incomplete; 1 request(s) accepted" in caplog.text
     assert session.post.await_count == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("system", ["alpha", "another-system"])
+@pytest.mark.parametrize(("command_results", "expect_readback", "expected_log"), [
+    ([response(200, {}), TimeoutError()], True, "delivery unknown"),
+    ([TimeoutError()], True, "delivery unknown"),
+    ([OSError()], True, "delivery unknown"),
+    ([response(200, {}), response(503, {})], True, "partially accepted"),
+    ([response(503, {}), response(503, {})], False, "Unable to request"),
+])
+async def test_recovery_outcomes_control_readback_without_retry(
+    hass, caplog, system, command_results, expect_readback, expected_log
+):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_SYSTEM_ID: system,
+    })
+    pool = coordinator.insnrg_pool
+    pool.request_live_data = InsnrgPool.request_live_data.__get__(pool)
+    pool._live_system_id = system
+    pool._live_device_types = {"chlorinator", "expansion"}
+    pool._session = MagicMock()
+    pool._session.post = AsyncMock(side_effect=[
+        response(200, {"devices": [{"serial": system}], "auth": {"idToken": "token"}}),
+        *command_results,
+    ])
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    fresh = {LAST_MESSAGE_KEY: datetime.now(timezone.utc)}
+    pool.get_insnrg_pool_data = AsyncMock(side_effect=[stale, fresh] if expect_readback else [stale])
+
+    assert await coordinator._async_update_data() == (fresh if expect_readback else stale)
+    assert pool.get_insnrg_pool_data.await_count == (2 if expect_readback else 1)
+    assert pool._session.post.await_count == 1 + len(command_results)
+    assert expected_log in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_automatic_recovery_disabled_during_uncertain_request_skips_readback(hass):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value=stale)
+
+    async def disable_automatic(_still_current):
+        coordinator.entry.options[CONF_AUTO_STALE_RECOVERY] = False
+        return LiveDataResult.DELIVERY_UNKNOWN
+
+    coordinator.insnrg_pool.request_live_data.side_effect = disable_automatic
+    assert await coordinator._async_update_data() == stale
+    coordinator.insnrg_pool.get_insnrg_pool_data.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [LiveDataResult.PARTIAL, LiveDataResult.DELIVERY_UNKNOWN])
+async def test_partial_or_uncertain_recovery_obeys_cooldown(hass, outcome):
+    coordinator = coordinator_for(hass, {
+        CONF_STALE_RECOVERY: True, CONF_AUTO_STALE_RECOVERY: True,
+        CONF_RECOVERY_COOLDOWN: 2,
+    })
+    stale = {LAST_MESSAGE_KEY: datetime.now(timezone.utc) - timedelta(minutes=6)}
+    coordinator.insnrg_pool.get_insnrg_pool_data = AsyncMock(return_value=stale)
+    coordinator.insnrg_pool.request_live_data.return_value = outcome
+    with patch("custom_components.insnrg.monotonic", side_effect=[1000, 1119, 1120]):
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+        await coordinator._async_update_data()
+    assert coordinator.insnrg_pool.request_live_data.await_count == 2
+    assert coordinator.insnrg_pool.get_insnrg_pool_data.await_count == 5
 
 
 @pytest.mark.asyncio

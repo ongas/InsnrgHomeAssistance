@@ -7,7 +7,7 @@ import logging
 from time import monotonic
 import async_timeout
 from aiohttp import ClientError
-from .call_api import InsnrgPool
+from .call_api import InsnrgPool, LiveDataResult
 from .exceptions import InsnrgPoolError
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
@@ -185,24 +185,35 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
             return False
         selected = self.entry.options.get(CONF_SYSTEM_ID)
         self._last_recovery_attempt = now
-        sent = await self.insnrg_pool.request_live_data(
-            lambda: (
+        def still_current():
+            return (
                 self._system_revision == revision
                 and not self._stale_checks_stopped
                 and self.entry.options.get(CONF_SYSTEM_ID) == selected
                 and self.entry.options.get(CONF_STALE_RECOVERY, False)
                 and (not automatic or self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False))
             )
-        )
-        if sent:
+
+        outcome = await self.insnrg_pool.request_live_data(still_current)
+        if not still_current():
+            return False
+        if outcome == LiveDataResult.ACCEPTED:
             _LOGGER.info(
                 "Requested Insnrg live data after a stale update; checking for a newer message"
             )
+        elif outcome == LiveDataResult.PARTIAL:
+            _LOGGER.warning(
+                "Insnrg live-data request partially accepted; checking for a newer message"
+            )
+        elif outcome == LiveDataResult.DELIVERY_UNKNOWN:
+            _LOGGER.warning(
+                "Insnrg live-data request delivery unknown; checking for a newer message"
+            )
         else:
             _LOGGER.warning("Unable to request Insnrg live data after a stale update")
-        return sent
+        return bool(outcome)
 
-    async def _async_recovery_readback(self, data, revision):
+    async def _async_recovery_readback(self, data, revision, *, automatic=False):
         """Read once after recovery without issuing another live-data request."""
         selected = self.entry.options.get(CONF_SYSTEM_ID)
         await asyncio.sleep(RECOVERY_READBACK_DELAY)
@@ -211,6 +222,7 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
             or self._stale_checks_stopped
             or selected != self.entry.options.get(CONF_SYSTEM_ID)
             or not self.entry.options.get(CONF_STALE_RECOVERY, False)
+            or (automatic and not self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False))
         ):
             return data
         try:
@@ -274,7 +286,9 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
                 return self._clear_register_readings(data)
             if explicit or self.entry.options.get(CONF_AUTO_STALE_RECOVERY, False):
                 if await self._async_recover_stale_data(data, revision, automatic=not explicit):
-                    data = await self._async_recovery_readback(data, revision)
+                    data = await self._async_recovery_readback(
+                        data, revision, automatic=not explicit
+                    )
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
             self._schedule_stale_check(data)

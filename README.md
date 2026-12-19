@@ -115,8 +115,9 @@ starts over on an integration reload or restart. The
 integration does not guess a system or device type, and skips recovery when the
 cloud read fails or the timestamp is unknown. If a message is already stale
 after a check, later routine polls handle retries; the deadline check does not
-loop. After an accepted recovery request, the integration waits 15 seconds and
-reads the cloud once more;
+loop. After a fully or partially accepted recovery request, or a live-data
+request whose delivery is unknown due to a timeout or network error, the
+integration waits 15 seconds and reads the cloud once more;
 if that read finds a newer message, it publishes the newer data immediately.
 A failed or unchanged readback retains the original result until a later poll.
 This adds one cloud read, not another live-data request. HTTP acceptance is
