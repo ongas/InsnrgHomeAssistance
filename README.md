@@ -99,9 +99,14 @@ can override the recovery cooldown, but starts a new cooldown for subsequent
 automatic recovery. Repeated presses after the previous request completes send
 new requests.
 
-Acceptance does not guarantee a controller response. The button does not
-immediately read the cloud again: check **Last Message Received** after a later
-poll or refresh. The unsupported app API may change or stop working.
+Acceptance does not guarantee a controller response. After an accepted or
+partially accepted request, or one whose delivery is uncertain, the integration
+checks the cloud for up to 90 seconds, without resending the wake-up request.
+**Last Message Received** updates only when the cloud reports a newer message.
+The button's `request_status` attribute reports `requesting`, `waiting`,
+`updated`, `no_new_message`, or `failed` (`idle` before a request). If no
+newer message is found, the previous timestamp remains until a later poll.
+The unsupported app API may change or stop working.
 
 ### Optional stale-data recovery
 

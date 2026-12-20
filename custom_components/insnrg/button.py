@@ -31,6 +31,11 @@ class InsnrgWakeButton(CoordinatorEntity, ButtonEntity):
         """Keep recovery available when the latest coordinator update failed."""
         return not self.coordinator._stale_checks_stopped
 
+    @property
+    def extra_state_attributes(self):
+        """Expose the progress of the latest manual wake-up."""
+        return {"request_status": self.coordinator.manual_wake_status}
+
     async def async_press(self):
         """Send a single wake-up request and report failures."""
         outcome = await self.coordinator.async_request_manual_live_data()

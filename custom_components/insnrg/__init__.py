@@ -30,6 +30,8 @@ PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER
 _LOGGER = logging.getLogger(__name__)
 RECOVERY_READBACK_DELAY = 15
 RECOVERY_READBACK_TIMEOUT = 20
+MANUAL_READBACK_DELAYS = (15, 15, 30, 25)
+MANUAL_READBACK_TIMEOUT = 90
 _COORDINATOR_SUPPORTS_ENTRY = "config_entry" in signature(
     DataUpdateCoordinator.__init__
 ).parameters
@@ -84,6 +86,9 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         self._explicit_refresh_pending = False
         self._last_recovery_attempt = None
         self._manual_wake_pending = False
+        self._manual_wake_task = None
+        self.manual_wake_status = "idle"
+        self._manual_wake_baseline = None
         self._stale_check = None
         self._stale_checks_stopped = False
         coordinator_options = {"config_entry": entry} if _COORDINATOR_SUPPORTS_ENTRY else {}
@@ -110,6 +115,8 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         """Prevent future checks after the config entry is unloaded."""
         self._stale_checks_stopped = True
         self._cancel_stale_check()
+        if self._manual_wake_task is not None:
+            self._manual_wake_task.cancel()
 
     async def async_shutdown(self):
         """Stop deadline checks along with the coordinator."""
@@ -162,8 +169,10 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         if self._manual_wake_pending or self._stale_checks_stopped:
             return LiveDataResult.FAILED
         self._manual_wake_pending = True
+        self._set_manual_wake_status("requesting")
         revision = self._system_revision
         selected = self.entry.options.get(CONF_SYSTEM_ID)
+        scheduled = False
         try:
             async with self._update_lock:
                 def still_current():
@@ -174,14 +183,110 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
                     )
 
                 if not still_current():
+                    self._set_manual_wake_status("failed")
                     return LiveDataResult.FAILED
                 # A manual wake overrides the stale threshold, but subsequent
                 # automatic recovery must still observe the configured cooldown.
                 self._last_recovery_attempt = monotonic()
+                baseline = (self.data or {}).get(LAST_MESSAGE_KEY)
+                self._manual_wake_baseline = baseline
                 outcome = await self.insnrg_pool.request_live_data(still_current)
+                if still_current() and outcome in (
+                    LiveDataResult.ACCEPTED,
+                    LiveDataResult.PARTIAL,
+                    LiveDataResult.DELIVERY_UNKNOWN,
+                ):
+                    self._set_manual_wake_status("waiting")
+                    self._manual_wake_task = self.hass.async_create_task(
+                        self._async_manual_readback(baseline, revision, selected)
+                    )
+                    scheduled = True
+                else:
+                    self._set_manual_wake_status("failed")
                 return outcome if still_current() else LiveDataResult.DELIVERY_UNKNOWN
         finally:
-            self._manual_wake_pending = False
+            if not scheduled:
+                self._manual_wake_pending = False
+                if self.manual_wake_status == "requesting":
+                    self._set_manual_wake_status("failed")
+
+    def _set_manual_wake_status(self, status):
+        """Expose progress without changing the reported message timestamp."""
+        self.manual_wake_status = status
+        self.async_update_listeners()
+
+    @staticmethod
+    def _is_newer_message(value, baseline):
+        return (
+            isinstance(value, datetime)
+            and value.utcoffset() is not None
+            and (
+                not isinstance(baseline, datetime)
+                or baseline.utcoffset() is None
+                or value > baseline
+            )
+        )
+
+    async def _async_manual_readback(self, baseline, revision, selected):
+        """Read the cloud for a bounded period without resending the wake-up."""
+        def still_current():
+            return (
+                not self._stale_checks_stopped
+                and self._system_revision == revision
+                and self.entry.options.get(CONF_SYSTEM_ID) == selected
+            )
+
+        deadline = asyncio.get_running_loop().time() + MANUAL_READBACK_TIMEOUT
+        try:
+            for delay in MANUAL_READBACK_DELAYS:
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(delay, remaining))
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    break
+                try:
+                    async with async_timeout.timeout(remaining):
+                        async with self._update_lock:
+                            if not still_current():
+                                return
+                            if self.manual_wake_status == "updated":
+                                return
+                            if self._is_newer_message(
+                                (self.data or {}).get(LAST_MESSAGE_KEY), baseline
+                            ):
+                                self._set_manual_wake_status("updated")
+                                return
+                            try:
+                                async with async_timeout.timeout(RECOVERY_READBACK_TIMEOUT):
+                                    updated = await self.insnrg_pool.get_insnrg_pool_data()
+                            except (InsnrgPoolError, ClientError, OSError, TimeoutError):
+                                _LOGGER.warning("Insnrg manual readback failed")
+                                continue
+                            if not still_current():
+                                return
+                            if isinstance(updated, dict) and self._is_newer_message(
+                                updated.get(LAST_MESSAGE_KEY), baseline
+                            ):
+                                self._schedule_stale_check(updated)
+                                self.async_set_updated_data(updated)
+                                self._set_manual_wake_status("updated")
+                                return
+                except TimeoutError:
+                    break
+            if still_current():
+                self._set_manual_wake_status("no_new_message")
+        except Exception:
+            _LOGGER.exception("Insnrg manual readback stopped unexpectedly")
+            if still_current():
+                self._set_manual_wake_status("failed")
+        finally:
+            if self._manual_wake_task is asyncio.current_task():
+                if not self._stale_checks_stopped and not still_current():
+                    self._set_manual_wake_status("idle")
+                self._manual_wake_pending = False
+                self._manual_wake_task = None
 
     async def _async_recover_stale_data(self, data, revision, *, automatic=False):
         """Request live data when a successful cloud read remains stale."""
@@ -290,6 +395,11 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
             return
         self._system_revision += 1
         self._cancel_stale_check()
+        if self._manual_wake_task is not None:
+            self._manual_wake_task.cancel()
+            self._manual_wake_pending = False
+            self._manual_wake_task = None
+            self._set_manual_wake_status("idle")
         self.hass.config_entries.async_update_entry(
             self.entry, options={**self.entry.options, CONF_SYSTEM_ID: system_id}
         )
@@ -318,5 +428,9 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
                     )
             if revision != self._system_revision:
                 return self._clear_register_readings(data)
+            if self.manual_wake_status == "waiting" and self._is_newer_message(
+                data.get(LAST_MESSAGE_KEY), self._manual_wake_baseline
+            ):
+                self._set_manual_wake_status("updated")
             self._schedule_stale_check(data)
             return data
