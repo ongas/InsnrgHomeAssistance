@@ -26,7 +26,7 @@ from .const import (
     LAST_MESSAGE_KEY, TEMPERATURE_TARGETS,
 )
 
-PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.SELECT, Platform.CLIMATE, Platform.SENSOR, Platform.NUMBER, Platform.SWITCH, Platform.BINARY_SENSOR, Platform.BUTTON]
 _LOGGER = logging.getLogger(__name__)
 RECOVERY_READBACK_DELAY = 15
 RECOVERY_READBACK_TIMEOUT = 20
@@ -83,6 +83,7 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         self._update_lock = asyncio.Lock()
         self._explicit_refresh_pending = False
         self._last_recovery_attempt = None
+        self._manual_wake_pending = False
         self._stale_check = None
         self._stale_checks_stopped = False
         coordinator_options = {"config_entry": entry} if _COORDINATOR_SUPPORTS_ENTRY else {}
@@ -155,6 +156,32 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         """Mark an explicit request, including one deferred by the debouncer."""
         self._explicit_refresh_pending = True
         await super().async_request_refresh()
+
+    async def async_request_manual_live_data(self):
+        """Request one live-data update for the currently selected system."""
+        if self._manual_wake_pending or self._stale_checks_stopped:
+            return LiveDataResult.FAILED
+        self._manual_wake_pending = True
+        revision = self._system_revision
+        selected = self.entry.options.get(CONF_SYSTEM_ID)
+        try:
+            async with self._update_lock:
+                def still_current():
+                    return (
+                        not self._stale_checks_stopped
+                        and self._system_revision == revision
+                        and self.entry.options.get(CONF_SYSTEM_ID) == selected
+                    )
+
+                if not still_current():
+                    return LiveDataResult.FAILED
+                # A manual wake overrides the stale threshold, but subsequent
+                # automatic recovery must still observe the configured cooldown.
+                self._last_recovery_attempt = monotonic()
+                outcome = await self.insnrg_pool.request_live_data(still_current)
+                return outcome if still_current() else LiveDataResult.DELIVERY_UNKNOWN
+        finally:
+            self._manual_wake_pending = False
 
     async def _async_recover_stale_data(self, data, revision, *, automatic=False):
         """Request live data when a successful cloud read remains stale."""

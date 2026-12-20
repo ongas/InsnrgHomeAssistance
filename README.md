@@ -88,6 +88,21 @@ cloud, not how often the equipment sends data. Shorter intervals increase API
 traffic; Insnrg's rate limits are not known. An already scheduled poll retains
 its previous timing; later polls use the new interval.
 
+### Manual live-data request
+
+The diagnostic **Insnrg Request Live Data** button requests live records from
+the selected system, independently of the stale-recovery options. It sends only
+the app's live-data requests for supported device types previously observed in
+that system's records; it does not change equipment settings. A verified system
+and at least one observed supported device type are required. A manual request
+can override the recovery cooldown, but starts a new cooldown for subsequent
+automatic recovery. Repeated presses after the previous request completes send
+new requests.
+
+Acceptance does not guarantee a controller response. The button does not
+immediately read the cloud again: check **Last Message Received** after a later
+poll or refresh. The unsupported app API may change or stop working.
+
 ### Optional stale-data recovery
 
 The integration options include **Request live data when an explicitly
