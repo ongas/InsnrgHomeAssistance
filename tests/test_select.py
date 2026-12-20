@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from homeassistant.components.select import SelectEntityDescription
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
+from homeassistant.exceptions import HomeAssistantError
 
 from custom_components.insnrg.select import InsnrgPoolSelect, InsnrgSystemSelect
 from custom_components.insnrg.const import CONF_SYSTEM_ID, DOMAIN, SYSTEMS_KEY
@@ -176,3 +177,54 @@ async def test_select_failure_stops_animation_and_preserves_reported_state(hass)
         await entity.async_select_option("ON")
     assert entity.current_option == "OFF"
     assert entity._attr_icon == "mdi:original"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("email", ["first@example.com", "second@example.com"])
+@pytest.mark.parametrize("option", ["OFF", "TIMER"])
+@pytest.mark.parametrize("api_success,confirmed", [(True, False), (False, None)])
+async def test_mode_failure_is_reported_without_retrying(hass, email, option, api_success, confirmed):
+    coordinator = MagicMock()
+    coordinator.data = {"MODE": {"deviceId": "MODE", "switchStatus": "ON", "toggleStatus": "ON"}}
+    entry = _entry()
+    entry.data[CONF_EMAIL] = email
+    with patch("custom_components.insnrg.select.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolSelect(coordinator, hass, entry, SelectEntityDescription(key="MODE"))
+    entity.async_write_ha_state = MagicMock()
+    entity.insnrg_pool.turn_the_switch = AsyncMock(return_value=api_success)
+    entity._async_poll_for_state_change = AsyncMock(return_value=confirmed)
+    entity._attr_icon = "mdi:original"
+    with patch("custom_components.insnrg.select.asyncio.sleep", new=AsyncMock()), \
+         patch.object(entity, "_async_animate_icon", new=AsyncMock()):
+        with pytest.raises(HomeAssistantError, match="may still have changed"):
+            await entity.async_select_option(option)
+    entity.insnrg_pool.turn_the_switch.assert_awaited_once_with(option, "MODE")
+    assert entity.current_option == "TIMER"
+    assert entity._attr_icon == "mdi:original"
+
+
+@pytest.mark.asyncio
+async def test_mode_confirmed_request_succeeds(hass):
+    coordinator = MagicMock()
+    coordinator.data = {"MODE": {"deviceId": "MODE", "switchStatus": "OFF", "toggleStatus": "OFF"}}
+    with patch("custom_components.insnrg.select.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolSelect(coordinator, hass, _entry(), SelectEntityDescription(key="MODE"))
+    entity.async_write_ha_state = MagicMock()
+    entity.insnrg_pool.turn_the_switch = AsyncMock(return_value=True)
+    entity._async_poll_for_state_change = AsyncMock(return_value=True)
+    with patch("custom_components.insnrg.select.asyncio.sleep", new=AsyncMock()), \
+         patch.object(entity, "_async_animate_icon", new=AsyncMock()):
+        await entity.async_select_option("OFF")
+    entity.insnrg_pool.turn_the_switch.assert_awaited_once_with("OFF", "MODE")
+
+
+@pytest.mark.asyncio
+async def test_unavailable_mode_is_reported_without_a_request(hass):
+    coordinator = MagicMock()
+    coordinator.data = {}
+    with patch("custom_components.insnrg.select.aiohttp_client.async_get_clientsession", return_value=MagicMock()):
+        entity = InsnrgPoolSelect(coordinator, hass, _entry(), SelectEntityDescription(key="MODE"))
+    entity.insnrg_pool.turn_the_switch = AsyncMock()
+    with pytest.raises(HomeAssistantError, match="no request was sent"):
+        await entity.async_select_option("OFF")
+    entity.insnrg_pool.turn_the_switch.assert_not_awaited()

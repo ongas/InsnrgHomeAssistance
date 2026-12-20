@@ -41,7 +41,8 @@ by Insnrg. They include:
   Switches are also provided for compatible binary controls; the first two Vi
   valves and the Vi VF contact have select-backed proxy switches. Available
   modes depend on the control. Filter mode reports TIMER when its timer is
-  active.
+  active. If a filter mode request cannot be confirmed, the action reports an
+  error; an unconfirmed request may still have reached the controller.
 - **Pump speed:** a selector for the presets reported by Insnrg and a separate
   Pump Speed Status sensor explaining whether speed data is available. The
   selector can become available if speed data appears after setup; the status

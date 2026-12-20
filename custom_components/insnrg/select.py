@@ -8,6 +8,7 @@ from homeassistant.components.select import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers import aiohttp_client
 from . import InsnrgPoolEntity
@@ -229,6 +230,8 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
         device = self.coordinator.data.get(self.entity_description.key)
         if not isinstance(device, dict) or not device.get("deviceId"):
             _LOGGER.warning("Cannot select option: device %s is unavailable", self.entity_description.key)
+            if self.entity_description.key == "MODE":
+                raise HomeAssistantError("Insnrg MODE is unavailable; no request was sent")
             return
         deviceId = device["deviceId"]
         if self.entity_description.key in ("PUMP_SPEED", "CHLORINATOR") and deviceId != self.entity_description.key:
@@ -266,7 +269,7 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
         try:
             success = await api_call_task
             if success:
-                await self._async_poll_for_state_change(
+                confirmed = await self._async_poll_for_state_change(
                     self,
                     original_icon,
                     option,
@@ -274,8 +277,16 @@ class InsnrgPoolSelect(InsnrgPoolEntity, SelectEntity, PollingMixin):
                     entity_type="option",
                     animation_task=animation_task,
                 )
+                if deviceId == "MODE" and not confirmed:
+                    raise HomeAssistantError(
+                        f"Insnrg MODE {option} was not confirmed; the device may still have changed"
+                    )
             else:
                 _LOGGER.error(f"Failed to select the option for {self.entity_id}.")
+                if deviceId == "MODE":
+                    raise HomeAssistantError(
+                        f"Insnrg MODE {option} request failed; the device may still have changed"
+                    )
         finally:
             animation_task.cancel()
             await asyncio.gather(animation_task, return_exceptions=True)
