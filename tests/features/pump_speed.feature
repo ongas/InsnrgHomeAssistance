@@ -1,19 +1,19 @@
 Feature: Pump speed presets
   As a pool owner
-  I want to select pump speed presets in Home Assistant
-  So that I can support solar-aware operation
+  I want to see configured pump speed information in Home Assistant
+  So that I can monitor the selection without changing equipment settings
 
   @status-completed
   Scenario: Pump speed entities exist before data is reported
     Given select platform starts before pump speed is reported
     When the pump speed data remains absent
-    Then one unavailable pump speed select and readable status report absent data
+    Then no pump speed select is created and the sensors report absent data
 
   @status-completed
-  Scenario: Discovery updates the stable pump speed selector
+  Scenario: Discovery updates pump speed status without adding a selector
     Given select platform starts before pump speed is reported
     When discovery reports pump speed presets "Default,1,2" and current value "1" repeatedly
-    Then exactly one pump speed select is added with reported options and state
+    Then no pump speed select is added
     And pump speed status reports available data
 
   @status-completed
@@ -26,7 +26,7 @@ Feature: Pump speed presets
   Scenario: Unloading select platform has no discovery listener to leak
     Given select platform starts before pump speed is reported
     When the select platform unloads before pump speed discovery
-    Then the stable pump speed select was created without a late discovery listener
+    Then no pump speed select or late discovery listener was created
 
   @status-completed
   Scenario: Show discovered pump speed presets and reported state

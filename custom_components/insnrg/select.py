@@ -20,7 +20,6 @@ _LOGGER = logging.getLogger(__name__)
 KEYS_TO_CHECK = [
     "SPA",
     "MODE",
-    "PUMP_SPEED",
     "CHLORINATOR",
     "TIMERS",
     "OUTLET_1",
@@ -70,11 +69,11 @@ async def async_setup_entry(
         _LOGGER.info(f"Insnrg select setup: coordinator.data keys: {device_keys}")
     select_descriptions = []
     for key in KEYS_TO_CHECK:
-        if key in getattr(coordinator, "data", {}) or key == "PUMP_SPEED":
+        if key in getattr(coordinator, "data", {}):
             select_descriptions.append(
                 SelectEntityDescription(
                     key=key,
-                    name=coordinator.data[key]["name"] if key in coordinator.data else "Pump Speed",
+                    name=coordinator.data[key]["name"],
                 )
             )
     entities = [

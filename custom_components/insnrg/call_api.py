@@ -3,13 +3,16 @@ from datetime import datetime, timezone
 from enum import IntEnum
 from aiohttp import ClientError, ClientSession
 from .exceptions import InsnrgPoolError
-from .const import LAST_MESSAGE_KEY, SYSTEMS_KEY, TEMPERATURE_TARGETS
+from .const import ACTIVE_TIMERS_KEY, LAST_MESSAGE_KEY, SYSTEMS_KEY, TEMPERATURE_TARGETS
+from .active_timers import active_timer_windows
+from .pump_speed import resolve_pump_speed
 import logging
 
 _LOGGER = logging.getLogger(__name__)
 LOGIN_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/login"
 CMD_URL = "https://4rsb9rvte4.execute-api.us-east-2.amazonaws.com/prod/api/cmd"
 SYSTEM_VALUES_URL = "https://q5nhxjkqu4.execute-api.us-east-2.amazonaws.com/prod/items"
+SYSTEM_URL = "https://xgfb70b56c.execute-api.us-east-2.amazonaws.com/prod/get"
 SYSTEM_COMMAND_URL = "https://95osjk2ux7.execute-api.us-east-2.amazonaws.com/prod/send"
 
 
@@ -159,6 +162,11 @@ class InsnrgPool:
                 # from the voice API's mode. Do not infer it from the mode.
                 if "VF_CONTACT_1" in result_dict:
                     result_dict["VF_CONTACT_1"]["contactStatus"] = await self._get_vf_contact_status(data)
+                if any(key in result_dict for key in ("PUMP_SPEED", "TIMERS", "TIMER_1_STATUS", "TIMER_2_STATUS", "TIMER_3_STATUS", "TIMER_4_STATUS")):
+                    readings = await self._get_timer_pump_speed(data)
+                    result_dict[ACTIVE_TIMERS_KEY] = readings.get("timers") if readings else None
+                    if "PUMP_SPEED" in result_dict:
+                        result_dict["PUMP_SPEED"]["speedTarget"] = readings.get("speed") if readings else None
                 for key, target in TEMPERATURE_TARGETS.items():
                     if key in result_dict:
                         result_dict[key][target["field"]] = await self._get_temperature_setpoint(
@@ -180,6 +188,51 @@ class InsnrgPool:
         else:
             raise InsnrgPoolError(resp.status, "Login failed.")
         return results
+
+    async def _get_timer_pump_speed(self, login_data):
+        """Read the selected system's configured pump target and timer schedule."""
+        system_id = self._selected_system_id(login_data)
+        if system_id is None:
+            return None
+        try:
+            headers = {"Authorization": f"Bearer {login_data['auth']['idToken']}"}
+            async with asyncio.timeout(10):
+                response = await self._session.post(
+                    SYSTEM_URL, headers=headers, json={"systemId": system_id}
+                )
+                if response.status != 200:
+                    return None
+                payload = await response.json(content_type=None)
+                if not isinstance(payload, dict) or payload.get("status") != 1:
+                    return None
+                system = payload.get("data")
+                if not isinstance(system, dict):
+                    return None
+                response = await self._session.post(
+                    SYSTEM_VALUES_URL,
+                    headers=headers,
+                    json={
+                        "systemId": system_id,
+                        "index": "getBySystemIdByModbusReg",
+                        "fromReg": 65024,
+                        "toReg": 65160,
+                    },
+                )
+                if response.status != 200:
+                    return None
+                payload = await response.json(content_type=None)
+            if not isinstance(payload, dict) or payload.get("status") != 1:
+                return None
+            records = payload.get("data")
+            return {
+                "speed": resolve_pump_speed(records, system.get("tz"), system.get("hasExpansionBox")),
+                "timers": active_timer_windows(
+                    records, system.get("tz"), system.get("hasVi"), system.get("hasExpansionBox")
+                ),
+            }
+        except (ClientError, KeyError, TypeError, ValueError, OSError, TimeoutError):
+            _LOGGER.debug("Unable to read timer and pump speed data", exc_info=True)
+            return None
 
     async def _get_last_message_received(self, login_data):
         """Use the app's latest live-record update for the selected system."""

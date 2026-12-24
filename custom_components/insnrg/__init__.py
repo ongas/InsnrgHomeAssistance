@@ -20,7 +20,7 @@ from homeassistant.helpers.update_coordinator import (
     UpdateFailed,
 )
 from .const import (
-    ATTRIBUTION, CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_RECOVERY_COOLDOWN,
+    ACTIVE_TIMERS_KEY, ATTRIBUTION, CONF_AUTO_STALE_RECOVERY, CONF_POLL_INTERVAL, CONF_RECOVERY_COOLDOWN,
     CONF_STALE_MINUTES, CONF_STALE_RECOVERY, CONF_SYSTEM_ID, DEFAULT_POLL_INTERVAL,
     DEFAULT_RECOVERY_COOLDOWN, DEFAULT_STALE_MINUTES, DOMAIN,
     LAST_MESSAGE_KEY, TEMPERATURE_TARGETS,
@@ -382,8 +382,10 @@ class InsnrgPoolDataUpdateCoordinator(DataUpdateCoordinator):
         """Discard system-specific readings without mutating an in-flight result."""
         data = dict(data)
         data[LAST_MESSAGE_KEY] = None
+        data[ACTIVE_TIMERS_KEY] = None
         fields = [(key, target["field"]) for key, target in TEMPERATURE_TARGETS.items()]
         fields.append(("VF_CONTACT_1", "contactStatus"))
+        fields.append(("PUMP_SPEED", "speedTarget"))
         for key, field in fields:
             if isinstance(data.get(key), dict):
                 data[key] = {**data[key], field: None}

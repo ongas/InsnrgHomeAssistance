@@ -45,14 +45,13 @@ def absent_pump(pump_context):
     pass
 
 
-@then("one unavailable pump speed select and readable status report absent data")
+@then("no pump speed select is created and the sensors report absent data")
 def absent_pump_entity(pump_context):
     entities = [entity for entity in pump_context["added"] if entity.entity_description.key == "PUMP_SPEED"]
-    assert len(entities) == 1
-    entity = entities[0]
-    assert entity.available is False
-    assert entity.current_option is None
-    assert entity.options == []
+    assert not entities
+    speed = next(sensor for sensor in pump_context["sensors"] if sensor.entity_description.key == "PUMP_TIMER_SPEED")
+    assert speed.native_value is None
+    assert speed.extra_state_attributes["selected_speed"] is None
     sensors = [sensor for sensor in pump_context["sensors"] if sensor.entity_description.key == "PUMP_SPEED_STATUS"]
     assert len(sensors) == 1
     assert sensors[0].native_value == "Insnrg is not currently reporting pump-speed data"
@@ -76,13 +75,10 @@ def report_late_pump_repeated(pump_context, presets, current):
             listener()
 
 
-@then("exactly one pump speed select is added with reported options and state")
+@then("no pump speed select is added")
 def one_late_pump_select(pump_context):
     entities = [entity for entity in pump_context["added"] if entity.entity_description.key == "PUMP_SPEED"]
-    assert len(entities) == 1
-    assert entities[0].available is True
-    assert entities[0].options == ["Default", "1", "2"]
-    assert entities[0].current_option == "1"
+    assert not entities
 
 
 @then("pump speed status reports available data")
@@ -118,9 +114,9 @@ def no_select_after_unload(pump_context):
     assert len([entity for entity in pump_context["added"] if entity.entity_description.key == "PUMP_SPEED"]) == 1
 
 
-@then("the stable pump speed select was created without a late discovery listener")
+@then("no pump speed select or late discovery listener was created")
 def stable_entity_no_listener(pump_context):
-    assert len([entity for entity in pump_context["added"] if entity.entity_description.key == "PUMP_SPEED"]) == 1
+    assert not [entity for entity in pump_context["added"] if entity.entity_description.key == "PUMP_SPEED"]
     assert pump_context["listeners"] == []
 
 

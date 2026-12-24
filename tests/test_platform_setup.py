@@ -21,6 +21,8 @@ async def test_select_setup_creates_expected_entities(hass):
     coordinator = MagicMock()
     coordinator.data = {
         "SPA": {"name": "Spa", "deviceId": "SPA", "switchStatus": "OFF", "toggleStatus": ""},
+        "PUMP_SPEED": {"name": "Pump Speed", "deviceId": "PUMP_SPEED", "modeList": ["Default", "1"], "modeValue": "Default"},
+        "CHLORINATOR": {"name": "Chlorinator", "deviceId": "CHLORINATOR", "modeList": ["0", "50"], "modeValue": "50"},
         "VF_CONTACT_1": {
             "name": "VF Contact - Heat Pump",
             "deviceId": "VF_CONTACT_1",
@@ -37,11 +39,8 @@ async def test_select_setup_creates_expected_entities(hass):
     entities = add_entities.call_args[0][0]
     assert len(entities) == 4
     assert any(entity.entity_description.key == "app_system" for entity in entities)
-    assert all(entity.entity_description.key != "CHLORINATOR" for entity in entities)
-    pump = next(entity for entity in entities if entity.entity_description.key == "PUMP_SPEED")
-    assert pump.unique_id == "insnrg_PUMP_SPEED"
-    assert pump.available is False
-    assert pump.options == []
+    assert any(entity.entity_description.key == "CHLORINATOR" for entity in entities)
+    assert all(entity.entity_description.key != "PUMP_SPEED" for entity in entities)
 
 
 @pytest.mark.asyncio
@@ -164,7 +163,7 @@ async def test_sensor_setup_creates_pool_temp_and_ph_sensor(hass):
     await sensor.async_setup_entry(hass, entry, add_entities)
 
     entities = add_entities.call_args[0][0]
-    assert len(entities) == 4
+    assert len(entities) == 6
     status = next(entity for entity in entities if entity.entity_description.key == "PUMP_SPEED_STATUS")
     assert status.unique_id == "insnrg_PUMP_SPEED_STATUS"
 

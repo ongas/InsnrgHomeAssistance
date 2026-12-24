@@ -13,7 +13,7 @@ from custom_components.insnrg import (
     async_unload_entry,
 )
 from custom_components.insnrg.exceptions import InsnrgPoolError
-from custom_components.insnrg.const import CONF_POLL_INTERVAL, CONF_SYSTEM_ID, LAST_MESSAGE_KEY
+from custom_components.insnrg.const import ACTIVE_TIMERS_KEY, CONF_POLL_INTERVAL, CONF_SYSTEM_ID, LAST_MESSAGE_KEY
 
 
 def _entry():
@@ -101,6 +101,8 @@ async def test_selection_persists_and_clears_old_registers_before_refresh(hass):
         "POOL_CONTROL": {"appPoolSetTemperature": 32.5, "name": "Pool"},
         "SPA_CONTROL": {"appSpaSetTemperature": 37.5, "name": "Spa"},
         "VF_CONTACT_1": {"contactStatus": True},
+        "PUMP_SPEED": {"speedTarget": {"preset": 3, "rpm": 2200}},
+        ACTIVE_TIMERS_KEY: [{"number": 1, "start": "07:00", "end": "20:00"}],
         LAST_MESSAGE_KEY: "old timestamp",
     }
     coordinator.data = original
@@ -116,10 +118,13 @@ async def test_selection_persists_and_clears_old_registers_before_refresh(hass):
     assert cleared["POOL_CONTROL"] == {"appPoolSetTemperature": None, "name": "Pool"}
     assert cleared["SPA_CONTROL"] == {"appSpaSetTemperature": None, "name": "Spa"}
     assert cleared["VF_CONTACT_1"]["contactStatus"] is None
+    assert cleared["PUMP_SPEED"]["speedTarget"] is None
+    assert cleared[ACTIVE_TIMERS_KEY] is None
     assert cleared[LAST_MESSAGE_KEY] is None
     assert original[LAST_MESSAGE_KEY] == "old timestamp"
     assert original["POOL_CONTROL"]["appPoolSetTemperature"] == 32.5
     assert original["SPA_CONTROL"]["appSpaSetTemperature"] == 37.5
+    assert original["PUMP_SPEED"]["speedTarget"]["rpm"] == 2200
     coordinator.async_request_refresh.assert_awaited_once()
 
 
@@ -137,7 +142,9 @@ async def test_inflight_old_system_results_are_cleared(hass):
         await finish.wait()
         return {"POOL_CONTROL": {"appPoolSetTemperature": 32.5},
                 "SPA_CONTROL": {"appSpaSetTemperature": 37.5},
-                "VF_CONTACT_1": {"contactStatus": True}, LAST_MESSAGE_KEY: "old timestamp"}
+                "VF_CONTACT_1": {"contactStatus": True}, LAST_MESSAGE_KEY: "old timestamp",
+                "PUMP_SPEED": {"speedTarget": {"preset": 2, "rpm": 1800}},
+                ACTIVE_TIMERS_KEY: [{"number": 2, "start": "08:00", "end": "17:00"}]}
 
     coordinator.insnrg_pool.get_insnrg_pool_data = read_data
     task = asyncio.create_task(coordinator._async_update_data())
@@ -149,6 +156,8 @@ async def test_inflight_old_system_results_are_cleared(hass):
     assert result["POOL_CONTROL"]["appPoolSetTemperature"] is None
     assert result["SPA_CONTROL"]["appSpaSetTemperature"] is None
     assert result["VF_CONTACT_1"]["contactStatus"] is None
+    assert result["PUMP_SPEED"]["speedTarget"] is None
+    assert result[ACTIVE_TIMERS_KEY] is None
     assert result[LAST_MESSAGE_KEY] is None
 
 

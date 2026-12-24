@@ -13,6 +13,8 @@ CONF_STALE_MINUTES = "stale_after_minutes"
 DEFAULT_STALE_MINUTES = 5
 SYSTEMS_KEY = "_account_systems"
 LAST_MESSAGE_KEY = "_last_message_received"
+ACTIVE_TIMERS_KEY = "_active_timer_windows"
+TIMER_CONFIGURATION_URL = "https://www.insnrgapp.com/timers"
 TEMPERATURE_TARGETS = {
     "POOL_CONTROL": {"name": "Pool", "register": 65048, "field": "appPoolSetTemperature"},
     "SPA_CONTROL": {"name": "Spa", "register": 65049, "field": "appSpaSetTemperature"},

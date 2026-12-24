@@ -43,10 +43,8 @@ by Insnrg. They include:
   modes depend on the control. Filter mode reports TIMER when its timer is
   active. If a filter mode request cannot be confirmed, the action reports an
   error; an unconfirmed request may still have reached the controller.
-- **Pump speed:** a selector for the presets reported by Insnrg and a separate
-  Pump Speed Status sensor explaining whether speed data is available. The
-  selector can become available if speed data appears after setup; the status
-  sensor does not indicate whether the pump is physically running.
+- **Pump speed and active timer:** read-only sensors showing the configured
+  speed preset and target RPM, and the currently scheduled enabled timer.
 - **Diagnostics:** controller-reported Vi VF contact status and a Last Message
   Received timestamp, described below.
 
@@ -82,6 +80,28 @@ in the Insnrg app: it is the newest cloud `updatedAt` among the selected
 system's live records. It is not the time Home Assistant polled, and does not
 guarantee that every individual record is current. It is refreshed during
 normal polling and is unknown if the system or timestamp cannot be verified.
+
+The read-only **Pump Speed** sensor reports the configured RPM of an
+unambiguous timer, manual or spa selection on a Vi-connected pump. Its
+`selected_speed` attribute identifies the selected preset. This is a target,
+not measured motor speed. It is unknown for conflicting settings, overlapping
+timers, unsupported pump configurations or unverified valve-speed overrides.
+Other cloud or equipment overrides can affect actual operating speed.
+
+This sensor replaces the writable Pump Speed selector. It has a different
+entity ID and cannot accept speed commands. Dashboards, automations, scripts,
+and other consumers of the old selector must be reviewed and updated. Add both
+the `selected_speed` attribute and the state to a Tile card to display them
+together.
+
+The **Active Timer** sensor identifies the enabled hardware timer whose
+scheduled time is currently in progress. Its `start_time`, `end_time`, and
+`schedule` attributes show configured times in the selected system's time zone.
+It is not proof that any equipment is operating. The result is unknown when
+configuration is incomplete or reported schedules conflict. A Tile card can
+show both state and `schedule`, with its tap action opening the Insnrg Timers
+list at the URL in `timer_configuration_url`. Select a timer there to configure
+it. The app may require sign-in and has its own system selection.
 
 The integration's **Configure** options include a polling interval from 1 to
 60 minutes, defaulting to 5. This changes how often Home Assistant reads the
